@@ -105,7 +105,15 @@ def test_dashboard_is_generated_and_labels_mock_data(tmp_path):
         "dashboard JSON is stale: run scripts/gen_dashboard.py"
     )
     d = json.loads(committed)
-    assert "MOCK" in d["title"]
+    # Real and mock runs can share the dashboard, so labeling is per row: the banner explains
+    # MOCK, and every rate table maps is_mock=true to a red "MOCK" cell.
+    banner = next(p for p in d["panels"] if p["type"] == "text")["options"]["content"]
+    assert "MOCK" in banner and "synthetic" in banner
+    tables = [p for p in d["panels"] if p["type"] == "table"]
+    assert tables
+    for t in tables:
+        mapping = json.dumps(t["fieldConfig"]["overrides"])
+        assert '"true": {"text": "MOCK"' in mapping, t["title"]
     exprs = [t["expr"] for p in d["panels"] for t in p.get("targets", [])]
     # Any panel that shows a pass rate also queries its interval and sample size.
     for p in d["panels"]:

@@ -1,6 +1,6 @@
 {
   "uid": "evalharness",
-  "title": "evalharness: pass rates (MOCK DATA)",
+  "title": "evalharness: pass rates",
   "tags": [
     "evalharness",
     "mock"
@@ -57,13 +57,13 @@
       "targets": [],
       "options": {
         "mode": "markdown",
-        "content": "## ⚠ MOCK DATA: synthetic output, not a measurement of any real model\nEvery series carries `is_mock`. Until real model calls are approved, every model here is a **mock** that returns canned solutions. Rates are shown with their 95% Wilson interval and sample size `n`; harness errors are excluded from `n` and counted separately. Samples of the same task are correlated, so the true uncertainty is wider than shown. Nothing here compares models."
+        "content": "## Pass rates (rows labeled **MOCK** are synthetic, not a measurement of any model)\nEvery series carries `is_mock`. Mock models return canned solutions; real models are Claude through the API (`anthropic/...`) or open models on a local server (`local/...`). Rates are shown with their 95% Wilson interval and sample size `n`; harness errors (including model API failures) are excluded from `n` and counted separately. Samples of the same task are correlated, so the true uncertainty is wider than shown. Models are not ranked."
       }
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Mock models shown",
+      "title": "Mock models shown (red = mock data present)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -626,6 +626,21 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*· refused$"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
                 }
               }
             ]

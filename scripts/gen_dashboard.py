@@ -37,12 +37,13 @@ def panel(kind, title, x, y, w, h, targets=(), **extra):
 
 
 BANNER = (
-    "## ⚠ MOCK DATA: synthetic output, not a measurement of any real model\n"
-    "Every series carries `is_mock`. Until real model calls are approved, every model here is a "
-    "**mock** that returns canned solutions. Rates are shown with their 95% Wilson interval and "
-    "sample size `n`; harness errors are excluded from `n` and counted separately. Samples of "
+    "## Pass rates (rows labeled **MOCK** are synthetic, not a measurement of any model)\n"
+    "Every series carries `is_mock`. Mock models return canned solutions; real models are "
+    "Claude through the API (`anthropic/...`) or open models on a local server (`local/...`). "
+    "Rates are shown with their 95% Wilson interval and sample size `n`; harness errors "
+    "(including model API failures) are excluded from `n` and counted separately. Samples of "
     "the same task are correlated, so the true uncertainty is wider than shown. "
-    "Nothing here compares models."
+    "Models are not ranked."
 )
 
 
@@ -129,7 +130,7 @@ panels = [
     panel("text", "", 0, 0, 16, 5, options={"mode": "markdown", "content": BANNER}),
     panel(
         "stat",
-        "Mock models shown",
+        "Mock models shown (red = mock data present)",
         16,
         0,
         4,
@@ -204,6 +205,7 @@ panels = [
                     ("passed", "green"),
                     ("sandbox_violation", "red"),
                     ("harness_error", "orange"),
+                    ("refused", "purple"),
                 ]
             ],
         },
@@ -255,7 +257,7 @@ panels = [
 ]
 dashboard = {
     "uid": "evalharness",
-    "title": "evalharness: pass rates (MOCK DATA)",
+    "title": "evalharness: pass rates",
     "tags": ["evalharness", "mock"],
     "timezone": "browser",
     "schemaVersion": 39,

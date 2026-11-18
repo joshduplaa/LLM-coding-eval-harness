@@ -12,11 +12,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from prometheus_client import make_asgi_app
 
 from . import __version__
 from .metrics import summarize_samples
 from .prom import build_registry
+from .results_page import build_results_page
 from .scoring import Category
 from .store import DEFAULT_DB, ResultsStore
 from .tasks import DEFAULT_TASKS_DIR, load_tasks
@@ -44,6 +46,11 @@ def create_app(db_path: str | Path = DEFAULT_DB, tasks_dir: Path = DEFAULT_TASKS
         if run is None:
             raise HTTPException(status_code=404, detail=f"no run {run_id!r}")
         return run
+
+    @app.get("/results", response_class=HTMLResponse)
+    def results_page() -> str:
+        """The latest run per model as a static HTML page (also: evalharness results-page)."""
+        return build_results_page(store)
 
     @app.get("/healthz")
     def healthz() -> dict:
