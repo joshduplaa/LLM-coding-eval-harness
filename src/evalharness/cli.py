@@ -19,7 +19,8 @@ from pathlib import Path
 
 from .errors import HarnessError
 from .metrics import summarize_samples
-from .models import MOCK_BEHAVIORS, GenerationParams, make_model
+from .models import CLAUDE_EFFORTS, GenerationParams, make_model
+from .pricing import Budget
 from .runner import evaluate, validate_task
 from .sandbox import DEFAULT_BACKEND, DEFAULT_IMAGE, DEFAULT_RUNTIME, SandboxLimits
 from .store import DEFAULT_DB, ResultsStore
@@ -56,22 +57,40 @@ def cmd_validate(args) -> int:
     return 1 if bad else 0
 
 
+# Output token limits per model kind. Claude's includes adaptive thinking, which is billed as
+# output; the spending cap reserves the full limit before every call.
+DEFAULT_MAX_TOKENS = {"ClaudeModel": 8000, "LocalModel": 4096, "MockModel": 1024}
+
+
 def cmd_run(args) -> int:
     tasks = load_tasks(_tasks_dir(args.tasks_dir), args.task)
     model = make_model(args.model, tasks)
-    params = GenerationParams(temperature=args.temperature, seed=args.seed)
+    if model.paid and args.max_cost_usd is None:
+        raise HarnessError(
+            f"{model.model_id} costs money: pass --max-cost-usd to cap this run's spending"
+        )
+    max_tokens = args.max_tokens or DEFAULT_MAX_TOKENS.get(type(model).__name__, 1024)
+    params = GenerationParams(
+        temperature=args.temperature, seed=args.seed, max_tokens=max_tokens, effort=args.effort
+    )
     if model.is_mock:
         print(MOCK_BANNER)
+    else:
+        print(f"*** REAL MODEL: {model.model_id} ***")
+    cap = "" if args.max_cost_usd is None else f" cap=${args.max_cost_usd:.2f}"
     print(
         f"model={model.model_id} tasks={len(tasks)} samples/task={args.samples} "
-        f"sandbox={_sandbox_label(args.runtime)}"
+        f"sandbox={_sandbox_label(args.runtime)}{cap}"
     )
 
     def show(rec: dict) -> None:
         r = rec["result"]
+        dur = rec["sandbox"]["duration_s"] if rec["sandbox"] else 0.0
+        cost = rec["generation"]["cost_usd"]
         print(
             f"  {rec['task']['id']:24} #{rec['sample_index']:<3} {r['category']:18} "
-            f"{r['tests_passed']}/{r['tests_total']} tests  {rec['sandbox']['duration_s']:.2f}s"
+            f"{r['tests_passed']}/{r['tests_total']} tests  {dur:.2f}s"
+            + (f"  ${cost:.4f}" if cost else "")
         )
 
     run = evaluate(
@@ -83,6 +102,7 @@ def cmd_run(args) -> int:
         args.image,
         on_sample=show,
         runtime=args.runtime,
+        budget=Budget(args.max_cost_usd),
     )
 
     out_dir = Path(args.out)
@@ -93,7 +113,16 @@ def cmd_run(args) -> int:
 
     print()
     print_report(
-        run["run_id"], run["model"]["id"], run["is_mock"], summarize_samples(run["samples"])
+        run["run_id"],
+        run["model"]["id"],
+        run["is_mock"],
+        summarize_samples(run["samples"]),
+        incomplete=run.get("incomplete"),
+    )
+    t = run["totals"]
+    print(
+        f"  tokens: {t['input_tokens']} in / {t['output_tokens']} out   "
+        f"cost: ${t['cost_usd']:.4f}   generation time: {t['generation_s']:.1f}s"
     )
     print(f"run record: {path}")
     print(f"stored in:  {args.db} (run_id {run['run_id']})")
@@ -115,9 +144,16 @@ def _row(label: str, s: dict) -> str:
     )
 
 
-def print_report(run_id: str, model_id: str, is_mock: bool, m: dict) -> None:
+def print_report(
+    run_id: str, model_id: str, is_mock: bool, m: dict, incomplete: dict | None = None
+) -> None:
     if is_mock:
         print(MOCK_BANNER)
+    if incomplete:
+        print(
+            f"*** INCOMPLETE RUN ({incomplete['reason']}): {incomplete['detail']} — "
+            "these rates are partial and must not be reported as final ***"
+        )
     print(f"run {run_id}  model={model_id}")
     print(f"  {'task':24} {'pass/n':>9} {'rate':>6}  {'95% CI (Wilson)':18} other outcomes")
     for task_id, s in m["by_task"].items():
@@ -153,7 +189,9 @@ def cmd_report(args) -> int:
     if args.json:
         print(json.dumps({"run_id": args.run_id, "is_mock": doc["is_mock"], **m}, indent=2))
     else:
-        print_report(args.run_id, doc["model"]["id"], doc["is_mock"], m)
+        print_report(
+            args.run_id, doc["model"]["id"], doc["is_mock"], m, incomplete=doc.get("incomplete")
+        )
     return 0
 
 
@@ -163,6 +201,16 @@ def cmd_import(args) -> int:
         run = json.loads(Path(f).read_text(encoding="utf-8"))
         store.save_run(run)
         print(f"imported {run['run_id']} ({len(run['samples'])} samples)")
+    return 0
+
+
+def cmd_results_page(args) -> int:
+    from .results_page import build_results_page
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build_results_page(ResultsStore(args.db)), encoding="utf-8")
+    print(f"wrote {out}")
     return 0
 
 
@@ -201,8 +249,16 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--model",
         required=True,
-        help=f"model spec; available: {', '.join('mock-' + b for b in MOCK_BEHAVIORS)}",
+        help="mock-{reference,incorrect,mixed} (free), claude-haiku-5-5 / claude-sonnet-5-5 / "
+        "claude-opus-5-5 (paid; needs --max-cost-usd), or local/<name> (local server)",
     )
+    r.add_argument(
+        "--max-cost-usd",
+        type=float,
+        help="hard spending cap for this run; required for paid models",
+    )
+    r.add_argument("--effort", choices=CLAUDE_EFFORTS, help="Claude effort (default: medium)")
+    r.add_argument("--max-tokens", type=int, help="output token limit per sample")
     r.add_argument("--task", action="append", help="task id (repeatable; default: all)")
     r.add_argument("--samples", type=int, default=1, help="samples per task")
     r.add_argument("--seed", type=int, default=0)
@@ -220,6 +276,10 @@ def build_parser() -> argparse.ArgumentParser:
     im = sub.add_parser("import", help="add saved run JSON files to the database")
     im.add_argument("files", nargs="+")
     im.set_defaults(fn=cmd_import)
+
+    pg = sub.add_parser("results-page", help="write an HTML page of the latest run per model")
+    pg.add_argument("--out", default="results/index.html")
+    pg.set_defaults(fn=cmd_results_page)
 
     sv = sub.add_parser("serve", help="read-only HTTP API over the results database")
     sv.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")

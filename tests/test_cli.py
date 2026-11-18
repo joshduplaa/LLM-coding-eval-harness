@@ -8,7 +8,7 @@ import pytest
 
 from evalharness.cli import build_parser
 
-SUBCOMMANDS = ["list-tasks", "validate", "run", "runs", "report", "import", "serve"]
+SUBCOMMANDS = ["list-tasks", "validate", "run", "runs", "report", "import", "results-page", "serve"]
 
 
 @pytest.mark.parametrize("argv", [["--help"]] + [[c, "--help"] for c in SUBCOMMANDS])

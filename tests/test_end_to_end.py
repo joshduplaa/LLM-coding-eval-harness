@@ -56,7 +56,14 @@ def test_cli_run_writes_reproducible_record(tmp_path, capsys):
     run = json.loads(path.read_text())
     assert run["is_mock"] is True and "NOT a real model result" in run["notice"]
     assert run["harness"]["version"] and run["harness"]["prompt_template_version"] == "1"
-    assert run["model"]["params"] == {"temperature": 0.0, "max_tokens": 1024, "seed": 0}
+    assert run["model"]["params"] == {
+        "temperature": 0.0,
+        "max_tokens": 1024,
+        "seed": 0,
+        "effort": None,
+    }
+    assert run["model"]["paid"] is False and run["incomplete"] is None
+    assert run["totals"]["cost_usd"] == 0 and run["budget"]["cap_usd"] is None
     assert all(v["ok"] for v in run["validations"])
     assert len(run["samples"]) == 4
     for s in run["samples"]:
@@ -67,6 +74,7 @@ def test_cli_run_writes_reproducible_record(tmp_path, capsys):
         assert s["sandbox"]["test_returncode"] == 0
         assert s["sandbox"]["test_output"]
         assert s["sandbox"]["duration_s"] > 0
+        assert s["generation"]["stop_reason"] == "end_turn" and s["generation"]["error"] is None
 
 
 @pytest.mark.docker
@@ -89,9 +97,14 @@ def test_cli_mock_incorrect_is_recorded_as_wrong_answer(tmp_path):
     assert run["samples"][0]["result"]["category"] == "wrong_answer"
 
 
-def test_cli_rejects_real_model(capsys):
+def test_cli_rejects_unknown_model(capsys):
     assert main(["run", "--model", "gpt-whatever"]) == 2
-    assert "need approval" in capsys.readouterr().err
+    assert "unknown model" in capsys.readouterr().err
+
+
+def test_cli_refuses_paid_model_without_a_cap(capsys):
+    assert main(["run", "--model", "claude-haiku-5-5"]) == 2
+    assert "--max-cost-usd" in capsys.readouterr().err
 
 
 @pytest.mark.docker

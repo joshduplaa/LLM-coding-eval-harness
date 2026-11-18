@@ -38,5 +38,7 @@ def test_mixed_is_deterministic_for_a_seed(tasks):
 def test_unknown_prompt_and_real_model_rejected(tasks):
     with pytest.raises(ValueError):
         MockModel(tasks).generate("something else", GenerationParams())
-    with pytest.raises(ValueError, match="need approval"):
+    with pytest.raises(ValueError, match="unknown Claude model"):
         make_model("claude-opus", tasks)
+    with pytest.raises(ValueError, match="unknown model"):
+        make_model("gpt-whatever", tasks)
