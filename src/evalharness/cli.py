@@ -159,6 +159,14 @@ def print_report(
     for task_id, s in m["by_task"].items():
         print(_row(task_id, s))
     print(_row("OVERALL", m["overall"]))
+    for k, pk in m.get("pass_at_k", {}).items():
+        if pk["estimate"] is None:
+            continue
+        ci = f"[{pk['ci_low']:6.1%}, {pk['ci_high']:6.1%}]" if pk["ci_low"] is not None else "n/a"
+        print(
+            f"  pass@{k} = {pk['estimate']:.1%}  95% CI {ci} over {pk['n_tasks']} tasks "
+            "(unbiased estimator, mean over tasks; interval treats tasks as the units)"
+        )
     for label, s in [("overall", m["overall"]), *m["by_task"].items()]:
         if s["warning"]:
             print(f"  WARNING ({label}): {s['warning']}")

@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from evalharness.metrics import summarize, summarize_samples, wilson_interval
+from evalharness.metrics import (
+    pass_at_k,
+    pass_at_k_summary,
+    summarize,
+    summarize_samples,
+    wilson_interval,
+)
 from evalharness.scoring import Category
 
 from .fakes import make_run
@@ -80,3 +86,51 @@ def test_summarize_samples_overall_and_by_task():
     assert m["by_task"]["a"]["pass_rate"] == 1.0
     assert m["by_task"]["b"]["counts"]["timeout"] == 1
     assert "independent" in m["note"]
+
+
+# --- pass@k (D28) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("n", "c", "k"), [(1, 0, 1), (1, 1, 1), (10, 3, 1), (10, 3, 5), (20, 0, 10), (200, 17, 10)]
+)
+def test_pass_at_k_matches_the_combinatorial_definition(n, c, k):
+    assert pass_at_k(n, c, k) == pytest.approx(1 - math.comb(n - c, k) / math.comb(n, k))
+
+
+def test_pass_at_1_is_the_pass_fraction_and_all_pass_is_one():
+    assert pass_at_k(10, 3, 1) == pytest.approx(0.3)
+    assert pass_at_k(5, 5, 3) == 1.0
+    assert pass_at_k(5, 3, 3) == 1.0  # only 2 failures, so any 3 contain a pass
+
+
+@pytest.mark.parametrize(("n", "c", "k"), [(3, 4, 1), (3, 1, 0), (3, 1, 4), (3, -1, 1)])
+def test_pass_at_k_rejects_impossible_inputs(n, c, k):
+    with pytest.raises(ValueError):
+        pass_at_k(n, c, k)
+
+
+def test_pass_at_k_summary_averages_tasks_not_samples():
+    # Task a: 1 of 1 passes. Task b: 1 of 3. Pooled samples would say 2/4 = 50%; per task the
+    # mean is (1 + 1/3) / 2.
+    s = pass_at_k_summary({"a": ["passed"], "b": ["passed", "wrong_answer", "timeout"]}, 1)
+    assert s["estimate"] == pytest.approx(2 / 3)
+    assert s["n_tasks"] == 2 and s["tasks_skipped"] == 0
+    assert 0.0 <= s["ci_low"] < s["estimate"] < s["ci_high"] <= 1.0
+
+
+def test_pass_at_k_summary_excludes_harness_errors_and_skips_short_tasks():
+    s = pass_at_k_summary({"a": ["passed", "harness_error"], "b": ["wrong_answer"] * 3}, 2)
+    assert s["n_tasks"] == 1 and s["tasks_skipped"] == 1
+    assert s["estimate"] == 0.0
+    assert s["ci_low"] is None  # one task: no spread to estimate
+
+
+def test_summarize_samples_picks_k_from_the_samples_per_task():
+    def sample(task, cat):
+        return {"task": {"id": task}, "result": {"category": cat}}
+
+    one_each = [sample("a", "passed"), sample("b", "wrong_answer")]
+    assert list(summarize_samples(one_each)["pass_at_k"]) == ["1"]
+    five_each = [sample(t, "passed") for t in "ab" for _ in range(5)]
+    assert list(summarize_samples(five_each)["pass_at_k"]) == ["1", "5"]

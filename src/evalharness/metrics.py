@@ -5,6 +5,9 @@ Rules (see D14-D15):
   not the model's) and are always reported as `n_excluded` next to the rate.
 - Every rate comes with the sample size it was computed from and a Wilson score interval.
 - Nothing here compares models. A summary describes one set of samples.
+- pass@k (D28) is the unbiased estimator of Chen et al. (2021), averaged over tasks. Its
+  interval treats tasks, not samples, as the independent units, so repeated samples of one
+  task don't make it look more certain than it is.
 """
 
 from __future__ import annotations
@@ -90,15 +93,69 @@ def summarize(categories: Iterable[str]) -> Summary:
     )
 
 
-def summarize_samples(samples: Iterable[dict]) -> dict:
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Probability that at least one of k samples, drawn without replacement from n samples of
+    which c passed, passes. Unbiased (Chen et al. 2021, "Evaluating Large Language Models
+    Trained on Code"); computed as a product, which is numerically stable for large n."""
+    if not 0 <= c <= n or k < 1 or k > n:
+        raise ValueError(f"need 0 <= c <= n and 1 <= k <= n, got n={n} c={c} k={k}")
+    if n - c < k:
+        return 1.0
+    prob_all_fail = 1.0
+    for i in range(n - c + 1, n + 1):
+        prob_all_fail *= 1.0 - k / i
+    return 1.0 - prob_all_fail
+
+
+def pass_at_k_summary(by_task: dict[str, list[str]], k: int, z: float = Z_95) -> dict:
+    """Mean pass@k over tasks with a task-clustered normal interval (mean +- z * SD / sqrt(T)).
+
+    Harness errors are left out of each task's n, as everywhere else. Tasks with fewer than k
+    scored samples can't give an estimate and are counted in `tasks_skipped`.
+    """
+    values = []
+    skipped = 0
+    for cats in by_task.values():
+        scored = [c for c in cats if c != Category.HARNESS_ERROR]
+        if len(scored) < k:
+            skipped += 1
+            continue
+        values.append(pass_at_k(len(scored), scored.count(Category.PASSED), k))
+    t = len(values)
+    out = {
+        "k": k,
+        "n_tasks": t,
+        "tasks_skipped": skipped,
+        "estimate": None,
+        "ci_low": None,
+        "ci_high": None,
+        "confidence": CONFIDENCE,
+        "ci_method": "normal over tasks",
+    }
+    if t == 0:
+        return out
+    mean = sum(values) / t
+    out["estimate"] = mean
+    if t > 1:
+        sd = math.sqrt(sum((v - mean) ** 2 for v in values) / (t - 1))
+        half = z * sd / math.sqrt(t)
+        out["ci_low"], out["ci_high"] = max(0.0, mean - half), min(1.0, mean + half)
+    return out
+
+
+def summarize_samples(samples: Iterable[dict], ks: Iterable[int] | None = None) -> dict:
     """Overall and per-task summaries from sample records ({"task": {"id"}, "result": {...}})."""
     rows = [(s["task"]["id"], s["result"]["category"]) for s in samples]
     by_task: dict[str, list[str]] = {}
     for task_id, cat in rows:
         by_task.setdefault(task_id, []).append(cat)
+    if ks is None:  # pass@1 always; pass@5 and pass@10 once every task has that many samples
+        fewest = min((len(c) for c in by_task.values()), default=0)
+        ks = [1, *(k for k in (5, 10) if fewest >= k)]
     return {
         "overall": summarize(cat for _, cat in rows).to_dict(),
         "by_task": {t: summarize(cats).to_dict() for t, cats in sorted(by_task.items())},
+        "pass_at_k": {str(k): pass_at_k_summary(by_task, k) for k in ks},
         "note": (
             "The overall interval treats every sample as independent. Samples of the same task "
             "are correlated, so with several samples per task the true uncertainty is wider."
