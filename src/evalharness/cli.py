@@ -124,6 +124,11 @@ def cmd_run(args) -> int:
         f"  tokens: {t['input_tokens']} in / {t['output_tokens']} out   "
         f"cost: ${t['cost_usd']:.4f}   generation time: {t['generation_s']:.1f}s"
     )
+    if t.get("truncated"):
+        print(
+            f"  WARNING: {t['truncated']} response(s) hit max_tokens ({max_tokens}) and were cut "
+            "off; they are scored as written, so raise --max-tokens if this is more than a few"
+        )
     print(f"run record: {path}")
     print(f"stored in:  {args.db} (run_id {run['run_id']})")
     return 0

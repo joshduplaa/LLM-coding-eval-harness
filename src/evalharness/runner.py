@@ -68,6 +68,10 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
+# Claude reports "max_tokens"; OpenAI-compatible servers (Ollama) report "length".
+TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
+
+
 def task_files(task: Task, solution_code: str) -> dict[str, str]:
     """The files one sandbox run gets. A task's prelude (a benchmark prompt's imports and helper
     functions) goes before the solution, so the solution's own definitions win."""
@@ -200,7 +204,13 @@ def evaluate(
         "validations": [],
         "samples": [],
     }
-    totals = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "generation_s": 0.0}
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_usd": 0.0,
+        "generation_s": 0.0,
+        "truncated": 0,  # responses cut off by max_tokens (D29)
+    }
     try:
         for task in tasks:
             val = validate_task(task, limits, image, runtime)
@@ -231,6 +241,8 @@ def evaluate(
                     totals[k] += completion.usage.get(k) or 0
                 totals["cost_usd"] += completion.cost_usd
                 totals["generation_s"] += completion.latency_s
+                if completion.stop_reason in TRUNCATED_STOP_REASONS:
+                    totals["truncated"] += 1
 
                 verdict = _model_verdict(completion)
                 code = ""
