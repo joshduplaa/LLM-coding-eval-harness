@@ -15,6 +15,11 @@ about the code's behavior:
     runtime_error      some other exception (or import failure / collection error)
     wrong_answer       every failure is a failed test expectation (assert / pytest.raises)
     passed             all expected tests ran and passed
+
+Two categories are decided before the sandbox runs, from the model call itself (runner.py):
+
+    refused            the model declined (stop_reason "refusal"); scored as a failure
+    harness_error      the model API failed after retries; excluded, like any infrastructure error
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ class Category(StrEnum):
     RESOURCE_LIMIT = "resource_limit"
     SANDBOX_VIOLATION = "sandbox_violation"
     HARNESS_ERROR = "harness_error"
+    REFUSED = "refused"
 
 
 RESOURCE_TYPES = {"MemoryError"}

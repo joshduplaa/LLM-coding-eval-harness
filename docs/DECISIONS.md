@@ -407,3 +407,46 @@ authenticate. The top-level token permission is `{}`, and jobs ask only for `con
 **Not done (needs Joshua):** creating the Entra ID app and federated credential, the state
 storage account, the `azure` environment and its reviewers, and setting the variables. All of
 those create or change cloud resources or repository settings.
+
+## V2, Milestone 1: real models
+
+### D24. How real models are called
+- **Claude:** the official Anthropic SDK (`ClaudeModel`), one user message per sample, with
+  adaptive thinking and `effort` **always sent explicitly**. The default differs by model
+  (medium on Opus 5.5 and Haiku 5.5, high on Sonnet 5.5), so leaving it out would quietly give
+  each model a different setting.
+- **No temperature or seed for Claude.** Current models reject sampling parameters, so variation
+  comes only from repeated samples. The exact request each adapter sent (minus the prompt and
+  credentials) is stored on every sample, so a reader sees what was actually asked for.
+- **No refusal fallback.** The SDK can re-run a refused request on another model. In an eval
+  that would let a different model answer under this model's name, so it is off. The served
+  model (`response.model`) is recorded, and a mismatch stops the run.
+- **Local open models** (`LocalModel`): any OpenAI-compatible server on this machine (Ollama by
+  default, `EVALHARNESS_LOCAL_BASE_URL`). Inference runs on the host or eGPU; the code the model
+  writes still runs only in the sandbox. Ollama's model digest is recorded when available.
+- **Credentials:** read by the SDK from the environment (`ANTHROPIC_API_KEY` or an `ant auth
+  login` profile). The harness never reads, logs, or stores them; a test checks the key is not
+  in the request body.
+- **Alternative rejected:** Anthropic's hosted Managed Agents. It runs the agent loop and tools
+  in Anthropic's sandbox, which is exactly the part this project exists to build and measure,
+  and it can't drive the local models.
+
+### D25. Two outcomes decided before any code runs
+- `refused` (new category): the model declined (`stop_reason: "refusal"`). It is the model's
+  behavior, so it **counts as a failure** and is shown separately. Nothing runs in the sandbox.
+- A model call that fails after the SDK's retries (rate limit, overload, outage) is a
+  `harness_error`: infrastructure, not the model, so it is excluded from the pass rate like any
+  other harness error.
+- Errors that would hit every sample (bad credentials, unknown model, a rejected request, the
+  wrong model answering) stop the run instead and mark it `incomplete`.
+
+### D26. Spending guard
+- A paid model **refuses to run without `--max-cost-usd`.**
+- Before each call the runner reserves the worst case: an over-estimate of input tokens plus
+  `max_tokens`, at the model's price (`pricing.py`, prices dated). If the reservation would
+  pass the cap, the call is not sent and the run is marked `incomplete` ("budget"). After the
+  call the reservation is replaced by the measured cost. So a run can't spend more than its
+  cap even if every response used all of `max_tokens`. Tests check the exact stopping point.
+- Every run stores token totals, cost, the cap, and the price-table date. The provider's bill
+  is the truth; the provider's console spend limit is the backstop if the harness has a bug.
+- An incomplete run is stored, but every report and the results page flag it as partial.

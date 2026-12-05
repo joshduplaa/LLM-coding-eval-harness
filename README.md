@@ -3,13 +3,14 @@
 A harness for evaluating code written by language models. It sends a coding task to a model,
 runs the code it returns against the task's hidden tests **inside a locked-down, disposable
 sandbox**, and records a reproducible, categorized result: passed, wrong answer, runtime error,
-syntax error, timeout, resource limit, sandbox violation, or harness error. Pass rates are always
+syntax error, timeout, resource limit, sandbox violation, refused, or harness error. Pass rates are always
 reported with their sample size and a 95% interval.
 
-> **Status (v0.6.0): all six milestones are done, using a mock model only.** No real model has
-> been called. Every result the harness produces today is synthetic and labeled `MOCK`. It is
-> **not** a measurement of any real model. Real model calls, the benchmark, the budget, and any
-> cloud deployment wait on the decisions in [docs/DECISION_BRIEF.md](docs/DECISION_BRIEF.md).
+> **Status: V2 Milestone 1 (real models) is done (v0.7.0).** The harness can
+> now call Claude through the API (with a hard spending cap) and open models on a local server.
+> Results from the mock model are synthetic and labeled `MOCK` everywhere; they are **not** a
+> measurement of any real model. See [docs/DECISION_BRIEF.md](docs/DECISION_BRIEF.md) for
+> the open decisions.
 
 **Contents:** [Quick start](#quick-start) · [How it works](#how-it-works) ·
 [Security model and limits](#security-model-and-limits) · [Known gaps](#known-gaps) ·
@@ -45,6 +46,26 @@ The `run` command prints one line per sample, then pass rates per task and overa
 **Mock models** (no network, no cost): `mock-reference` returns each task's correct solution,
 `mock-incorrect` the intentionally wrong one, and `mock-mixed` picks between correct, wrong, and
 broken code with a seeded random choice, so every result category shows up.
+
+**Real models:**
+
+```bash
+# Open models on a local OpenAI-compatible server (free). With Ollama:
+ollama serve &                    # listens on 127.0.0.1:11434
+ollama pull qwen2.5-coder:7b
+uv run evalharness run --model local/qwen2.5-coder:7b --samples 5
+
+# Claude through the API (paid). Credentials come from ANTHROPIC_API_KEY or `ant auth login`;
+# the harness never reads or stores them. A spending cap is required:
+uv run evalharness run --model claude-haiku-5-5 --samples 5 --max-cost-usd 1.00 --effort medium
+
+uv run evalharness results-page   # results/index.html: latest run per model, with intervals
+```
+
+Before each paid call the harness reserves the worst-case cost (input plus `max_tokens`). If
+that would pass the cap, the run stops and is marked **incomplete**; it never overspends (D26).
+Each sample records token usage, cost, the provider's request id, and the model that actually
+answered.
 
 **Tests:**
 
@@ -158,8 +179,8 @@ These are known and written down. None of them is hidden by a test.
 - **Correlated samples** (D15): the overall interval treats samples as independent, so it's too
   narrow when there are many samples per task. A clustered or bootstrap interval should land before
   a real result is published.
-- **No real model, no benchmark yet.** There is no API adapter, no spending guard, and no importer
-  for a public benchmark (decision brief, question 6).
+- **No public benchmark yet.** Only the five original tasks exist; repo-level tasks come in V2
+  Milestone 3.
 - **Serial execution.** Samples run one at a time, about 1 s each on Docker and about 3 s on kind.
 - **Azure is untested against a real subscription** (D22): the RuntimeClass name, SQLite on a
   shared disk, and cost estimates all need checking before any `apply`.
@@ -217,15 +238,17 @@ All optional. See `.env.example`.
 | `EVALHARNESS_SANDBOX_RUNTIME` | `runc` | `runsc` for gVisor (Docker backend) |
 | `EVALHARNESS_DB` | `results/evalharness.sqlite` | results database |
 | `EVALHARNESS_TASKS_DIR` | `./tasks` | task directory |
+| `EVALHARNESS_LOCAL_BASE_URL` | `http://127.0.0.1:11434/v1` | local OpenAI-compatible server for `local/...` models |
+| `ANTHROPIC_API_KEY` | unset | read by the Anthropic SDK only; never logged or stored |
 | `EVALHARNESS_SANDBOX_NAMESPACE`, `_PULL_POLICY`, `_RUNTIME_CLASS`, `_NODE_POOL` | kind defaults | Kubernetes backend; the AKS overlay sets them |
 
-Versions: the package, service, and evaluator images share one version (0.6.0). The sandbox
+Versions: the package, service, and evaluator images share one version (0.7.0). The sandbox
 image is versioned separately (0.2.0), because changing it can change results (D19).
 
 ## Docs
 
 - [docs/DECISION_BRIEF.md](docs/DECISION_BRIEF.md): the open decisions, with recommendations, costs, and tradeoffs
 - [docs/PLAN.md](docs/PLAN.md): milestones
-- [docs/DECISIONS.md](docs/DECISIONS.md): every design decision (D1–D23), alternatives, and known gaps
+- [docs/DECISIONS.md](docs/DECISIONS.md): every design decision (D1–D26), alternatives, and known gaps
 - [docs/LEARNING.md](docs/LEARNING.md): the concepts, explained
 - [docs/INTERVIEW_NOTES.md](docs/INTERVIEW_NOTES.md): problems hit and how they were solved

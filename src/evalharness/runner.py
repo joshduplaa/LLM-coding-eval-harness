@@ -18,7 +18,8 @@ from pathlib import Path
 
 from . import __version__
 from .errors import TaskValidationError
-from .models import GenerationParams, Model
+from .models import Completion, GenerationParams, Model, ModelSetupError
+from .pricing import Budget, BudgetExceeded
 from .prompts import PROMPT_TEMPLATE_VERSION, build_prompt, extract_code
 from .sandbox import (
     DEFAULT_IMAGE,
@@ -137,6 +138,19 @@ def validate_task(
     return ValidationResult(task.id, all_ok, expected, checks)
 
 
+class _StopRun(Exception):
+    pass
+
+
+def _model_verdict(c: Completion) -> Verdict | None:
+    """Outcomes decided by the model call alone, before any code runs."""
+    if c.error:
+        return Verdict(Category.HARNESS_ERROR, f"model call failed after retries: {c.error}")
+    if c.refused:
+        return Verdict(Category.REFUSED, f"model refused: {c.refusal_detail or 'no detail'}")
+    return None
+
+
 def evaluate(
     tasks: list[Task],
     model: Model,
@@ -146,9 +160,18 @@ def evaluate(
     image: str = DEFAULT_IMAGE,
     on_sample=None,
     runtime: str = DEFAULT_RUNTIME,
+    budget: Budget | None = None,
 ) -> dict:
-    """Run a full evaluation and return the run document (a JSON-serializable dict)."""
+    """Run a full evaluation and return the run document (a JSON-serializable dict).
+
+    Paid models need a `budget`. Each call first reserves its worst-case cost; if the cap would
+    be exceeded, the run stops there and is marked `incomplete` (as it is when the model setup
+    fails part-way). An incomplete run is stored, but its rates must not be reported as final.
+    """
     limits = limits or SandboxLimits()
+    budget = budget or Budget(None)
+    if model.paid and budget.cap_usd is None:
+        raise BudgetExceeded("paid model calls need a spending cap (--max-cost-usd)")
     backend = os.environ.get("EVALHARNESS_SANDBOX_BACKEND", "docker")
     run = {
         "run_id": f"{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}",
@@ -158,43 +181,87 @@ def evaluate(
         if model.is_mock
         else None,
         "harness": harness_info(),
-        "model": {"id": model.model_id, "is_mock": model.is_mock, "params": params.to_dict()},
+        "model": {
+            "id": model.model_id,
+            "is_mock": model.is_mock,
+            "paid": model.paid,
+            "params": params.to_dict(),
+            "info": model.info(),
+        },
         "sandbox_backend": backend,
         # The OCI runtime is a Docker-backend choice; in Kubernetes the node decides.
         "sandbox_runtime": runtime if backend == "docker" else None,
         "samples_per_task": samples,
+        "incomplete": None,
         "validations": [],
         "samples": [],
     }
-    for task in tasks:
-        val = validate_task(task, limits, image, runtime)
-        run["validations"].append(val.to_dict())
-        if not val.ok:
-            raise TaskValidationError(
-                f"task {task.id!r} failed validation; refusing to score it: {val.checks}"
-            )
-        prompt = build_prompt(task)
-        lim = task_limits(task, limits)
-        for i in range(samples):
-            completion = model.generate(prompt, params)
-            code = extract_code(completion.text)
-            outcome = run_in_sandbox(task_files(task, code), lim, image, runtime)
-            verdict: Verdict = classify(outcome, val.expected_tests)
-            record = {
-                "task": {"id": task.id, "version": task.version, "content_hash": task.content_hash},
-                "sample_index": i,
-                "model_id": completion.model_id,
-                "is_mock": completion.is_mock,
-                "prompt": prompt,
-                "completion": completion.text,
-                "generated_code": code,
-                "generation_latency_s": round(completion.latency_s, 4),
-                "result": verdict.to_dict(),
-                "sandbox": _outcome_summary(outcome),
-                "finished_at": _now(),
-            }
-            run["samples"].append(record)
-            if on_sample:
-                on_sample(record)
+    totals = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "generation_s": 0.0}
+    try:
+        for task in tasks:
+            val = validate_task(task, limits, image, runtime)
+            run["validations"].append(val.to_dict())
+            if not val.ok:
+                raise TaskValidationError(
+                    f"task {task.id!r} failed validation; refusing to score it: {val.checks}"
+                )
+            prompt = build_prompt(task)
+            lim = task_limits(task, limits)
+            for i in range(samples):
+                reserved = 0.0
+                if model.paid:
+                    reserved = model.worst_case_usd(prompt, params)
+                    try:
+                        budget.reserve(reserved)
+                    except BudgetExceeded as e:
+                        run["incomplete"] = {"reason": "budget", "detail": str(e)}
+                        raise _StopRun from None
+                try:
+                    completion = model.generate(prompt, params)
+                except ModelSetupError as e:
+                    budget.settle(reserved, 0.0)
+                    run["incomplete"] = {"reason": "model_setup", "detail": str(e)}
+                    raise _StopRun from None
+                budget.settle(reserved, completion.cost_usd)
+                for k in ("input_tokens", "output_tokens"):
+                    totals[k] += completion.usage.get(k) or 0
+                totals["cost_usd"] += completion.cost_usd
+                totals["generation_s"] += completion.latency_s
+
+                verdict = _model_verdict(completion)
+                code = ""
+                sandbox_summary = None
+                if verdict is None:
+                    code = extract_code(completion.text)
+                    outcome = run_in_sandbox(task_files(task, code), lim, image, runtime)
+                    verdict = classify(outcome, val.expected_tests)
+                    sandbox_summary = _outcome_summary(outcome)
+                record = {
+                    "task": {
+                        "id": task.id,
+                        "version": task.version,
+                        "content_hash": task.content_hash,
+                    },
+                    "sample_index": i,
+                    "model_id": completion.model_id,
+                    "is_mock": completion.is_mock,
+                    "prompt": prompt,
+                    "completion": completion.text,
+                    "generated_code": code,
+                    "generation_latency_s": round(completion.latency_s, 4),
+                    "generation": completion.accounting(),
+                    "result": verdict.to_dict(),
+                    "sandbox": sandbox_summary,
+                    "finished_at": _now(),
+                }
+                run["samples"].append(record)
+                if on_sample:
+                    on_sample(record)
+    except _StopRun:
+        pass
+    totals["cost_usd"] = round(totals["cost_usd"], 6)
+    totals["generation_s"] = round(totals["generation_s"], 3)
+    run["totals"] = totals
+    run["budget"] = budget.to_dict()
     run["finished_at"] = _now()
     return run
