@@ -59,3 +59,20 @@ def test_empty_store_and_cli_and_api(tmp_path, capsys):
     assert out.read_text().startswith("<!doctype html>")
     r = TestClient(create_app(db)).get("/results")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+
+
+def test_page_names_the_benchmark_and_shows_pass_at_1(tmp_path):
+    store = ResultsStore(tmp_path / "r.sqlite")
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["wrong_answer"]}
+    store.save_run(_real(make_run("h1", cats)))
+    page = build_results_page(store)
+    assert "HumanEval+ (2 tasks)" in page
+    assert "<strong>50.0%</strong>" in page  # pass@1: one of two tasks
+    assert "95% CI (tasks)" in page
+
+
+def test_benchmark_label_for_the_original_tasks():
+    from evalharness.results_page import benchmark_label
+
+    assert benchmark_label(["rle_encode", "merge_intervals"]) == "sample tasks (2)"
+    assert benchmark_label(["HumanEval_000"]) == "HumanEval+ (1 tasks)"

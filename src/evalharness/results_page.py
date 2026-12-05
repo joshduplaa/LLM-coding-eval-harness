@@ -78,6 +78,24 @@ def _money(x: float | None) -> str:
     return "—" if not x else f"${x:.4f}" if x < 1 else f"${x:.2f}"
 
 
+def benchmark_label(task_ids: list[str]) -> str:
+    """Which task set a run used, from its task ids (run records predate a benchmark field)."""
+    ids = set(task_ids)
+    if ids and all(t.startswith("HumanEval_") for t in ids):
+        return f"HumanEval+ ({len(ids)} tasks)"
+    return f"sample tasks ({len(ids)})"
+
+
+def _pass1(m: dict) -> str:
+    pk = (m.get("pass_at_k") or {}).get("1")
+    if not pk or pk["estimate"] is None:
+        return "<td></td><td></td>"
+    return (
+        f'<td class="num"><strong>{_pct(pk["estimate"])}</strong></td>'
+        f'<td class="num">{_pct(pk["ci_low"])} – {_pct(pk["ci_high"])}</td>'
+    )
+
+
 def _row(doc: dict, m: dict) -> str:
     s = m["overall"]
     totals = doc.get("totals") or {}
@@ -88,6 +106,7 @@ def _row(doc: dict, m: dict) -> str:
     )
     return (
         f"<tr><td>{escape(doc['model']['id'])}</td><td>{_kind(doc)}</td>"
+        f"<td>{escape(benchmark_label(list(m['by_task'])))}</td>{_pass1(m)}"
         f'<td class="num">{_pct(s["pass_rate"])}</td>'
         f'<td class="num">{_pct(s["ci_low"])} – {_pct(s["ci_high"])}</td><td>{_ci_bar(s)}</td>'
         f'<td class="num">{s["passed"]}/{s["n_scored"]}</td>'
@@ -142,7 +161,8 @@ def build_results_page(store: ResultsStore) -> str:
     )
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     table = (
-        "<tr><th>model</th><th></th><th>pass rate</th><th>95% CI (Wilson)</th><th></th>"
+        "<tr><th>model</th><th></th><th>benchmark</th><th>pass@1</th>"
+        "<th>95% CI (tasks)</th><th>sample pass rate</th><th>95% CI (Wilson)</th><th></th>"
         "<th>passed/scored</th><th>harness errors (excluded)</th><th>refused</th>"
         "<th>tokens in / out</th><th>cost</th><th>cost per pass</th></tr>"
         + "".join(_row(d, m) for d, m in docs)
@@ -157,9 +177,11 @@ def build_results_page(store: ResultsStore) -> str:
 <p class="sub">Latest run per model · generated {now} · harness {__version__}</p>
 {banner}{empty}
 <div class="scroll"><table>{table}</table></div>
-<p class="note">Pass rate = passed ÷ scored samples. Harness errors (infrastructure failures,
-including model API outages) are excluded from n and listed separately. A refusal counts as a
-failure. The interval treats every sample as independent; samples of the same task are
+<p class="note">pass@1 is the unbiased estimator averaged over tasks; its interval treats
+tasks as the independent units (DECISIONS.md D28). Sample pass rate = passed ÷ scored samples.
+Harness errors (infrastructure failures, including model API outages) are excluded from n and
+listed separately. A refusal counts as a failure. The Wilson interval treats every sample as
+independent; samples of the same task are
 correlated, so the true uncertainty is wider. Models are listed alphabetically: this page does
 not rank them, and overlapping intervals mean the data can't separate them.</p>
 {"".join(_detail(d, m) for d, m in docs)}
