@@ -20,7 +20,7 @@ from . import __version__
 from .errors import TaskValidationError
 from .models import Completion, GenerationParams, Model, ModelSetupError
 from .pricing import Budget, BudgetExceeded
-from .prompts import PROMPT_TEMPLATE_VERSION, build_prompt, extract_code
+from .prompts import PROMPT_TEMPLATE_VERSION, build_prompt, extract_code, prompt_template_id
 from .sandbox import (
     DEFAULT_IMAGE,
     DEFAULT_RUNTIME,
@@ -69,6 +69,10 @@ def _now() -> str:
 
 
 def task_files(task: Task, solution_code: str) -> dict[str, str]:
+    """The files one sandbox run gets. A task's prelude (a benchmark prompt's imports and helper
+    functions) goes before the solution, so the solution's own definitions win."""
+    if task.prelude:
+        solution_code = f"{task.prelude.rstrip()}\n\n\n# --- model solution ---\n{solution_code}"
     return {"solution.py": solution_code, **task.test_files}
 
 
@@ -246,6 +250,7 @@ def evaluate(
                     "model_id": completion.model_id,
                     "is_mock": completion.is_mock,
                     "prompt": prompt,
+                    "prompt_template": prompt_template_id(task),
                     "completion": completion.text,
                     "generated_code": code,
                     "generation_latency_s": round(completion.latency_s, 4),

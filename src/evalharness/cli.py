@@ -223,6 +223,16 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_fetch_humanevalplus(args: argparse.Namespace) -> int:
+    from . import humanevalplus as hep
+
+    out = Path(args.out)
+    dirs = hep.import_humanevalplus(out)
+    print(f"wrote {len(dirs)} HumanEval+ tasks ({hep.RELEASE_VERSION}, sha256 verified) to {out}")
+    print(f"next: evalharness --tasks-dir {out} validate")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="evalharness", description=__doc__.split("\n")[0])
     p.add_argument("--tasks-dir", help="directory of tasks (default: ./tasks)")
@@ -265,6 +275,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--temperature", type=float, default=0.0)
     r.add_argument("--out", default="runs", help="directory for run records")
     r.set_defaults(fn=cmd_run)
+
+    fh = sub.add_parser(
+        "fetch-humanevalplus",
+        help="download HumanEval+ (pinned, sha256-checked) and write it as 164 tasks",
+    )
+    fh.add_argument("--out", default="benchmarks/humanevalplus", help="output tasks directory")
+    fh.set_defaults(fn=cmd_fetch_humanevalplus)
 
     sub.add_parser("runs", help="list stored runs").set_defaults(fn=cmd_runs)
 

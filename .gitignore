@@ -36,3 +36,7 @@ crash.log
 !*.tfvars.example
 .terraformrc
 terraform.rc
+
+# Generated benchmark tasks and download cache (rebuild with `make humanevalplus`)
+benchmarks/
+.cache/
