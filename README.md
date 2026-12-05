@@ -6,7 +6,7 @@ sandbox**, and records a reproducible, categorized result: passed, wrong answer,
 syntax error, timeout, resource limit, sandbox violation, refused, or harness error. Pass rates are always
 reported with their sample size and a 95% interval.
 
-> **Status: V1 is done (v0.6.0). V2 Milestone 1 (real models) is in progress.** The harness can
+> **Status: V2 Milestone 1 (real models) is done (v0.7.0).** The harness can
 > now call Claude through the API (with a hard spending cap) and open models on a local server.
 > Results from the mock model are synthetic and labeled `MOCK` everywhere; they are **not** a
 > measurement of any real model. See [docs/DECISION_BRIEF.md](docs/DECISION_BRIEF.md) for
@@ -242,7 +242,7 @@ All optional. See `.env.example`.
 | `ANTHROPIC_API_KEY` | unset | read by the Anthropic SDK only; never logged or stored |
 | `EVALHARNESS_SANDBOX_NAMESPACE`, `_PULL_POLICY`, `_RUNTIME_CLASS`, `_NODE_POOL` | kind defaults | Kubernetes backend; the AKS overlay sets them |
 
-Versions: the package, service, and evaluator images share one version (0.6.0). The sandbox
+Versions: the package, service, and evaluator images share one version (0.7.0). The sandbox
 image is versioned separately (0.2.0), because changing it can change results (D19).
 
 ## Docs
