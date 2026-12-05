@@ -16,8 +16,8 @@ dist/
 *.key
 
 # Harness output (may contain model-generated code)
-runs/
-results/
+/runs/
+/results/
 *.sqlite
 *.db
 
