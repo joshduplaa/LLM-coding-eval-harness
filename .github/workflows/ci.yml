@@ -74,6 +74,18 @@ jobs:
         env:
           EVALHARNESS_REQUIRE_DOCKER: "1"
         run: uv run pytest -q
+      - name: HumanEval+ import (real release, sha256-checked) and sandbox validation of edge cases
+        # 010: helper functions from the prompt; 032: find_zero; 130: million-element outputs;
+        # 002: float tolerance. The full 164-task check is `make validate-humanevalplus`.
+        run: |
+          uv run evalharness fetch-humanevalplus
+          uv run evalharness --tasks-dir benchmarks/humanevalplus validate \
+            --task HumanEval_002 --task HumanEval_010 --task HumanEval_032 --task HumanEval_130
+      - name: HumanEval+ end to end with the mock model
+        run: |
+          uv run evalharness --db "$RUNNER_TEMP/ci.sqlite" --tasks-dir benchmarks/humanevalplus \
+            run --model mock-reference --task HumanEval_010 --task HumanEval_032 \
+            --out "$RUNNER_TEMP/runs"
       - name: No sandbox containers left behind
         run: test -z "$(docker ps -aq --filter label=evalharness=sandbox)"
 

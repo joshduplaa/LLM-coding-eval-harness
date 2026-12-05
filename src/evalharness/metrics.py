@@ -108,7 +108,13 @@ def pass_at_k(n: int, c: int, k: int) -> float:
 
 
 def pass_at_k_summary(by_task: dict[str, list[str]], k: int, z: float = Z_95) -> dict:
-    """Mean pass@k over tasks with a task-clustered normal interval (mean +- z * SD / sqrt(T)).
+    """Mean pass@k over tasks, with a 95% interval that treats tasks as the independent units.
+
+    The interval is the Wilson interval for (mean * T) successes in T trials, T = number of
+    tasks. Each task's pass@k lies in [0, 1], so its variance is at most mean * (1 - mean): the
+    Bernoulli case, which this interval covers. It is therefore conservative when tasks have
+    several samples, exact in form for one sample per task, and unlike mean +- z*SD/sqrt(T) it
+    doesn't collapse to [1, 1] when every task passes (D28).
 
     Harness errors are left out of each task's n, as everywhere else. Tasks with fewer than k
     scored samples can't give an estimate and are counted in `tasks_skipped`.
@@ -130,17 +136,22 @@ def pass_at_k_summary(by_task: dict[str, list[str]], k: int, z: float = Z_95) ->
         "ci_low": None,
         "ci_high": None,
         "confidence": CONFIDENCE,
-        "ci_method": "normal over tasks",
+        "ci_method": "wilson over tasks",
     }
     if t == 0:
         return out
     mean = sum(values) / t
     out["estimate"] = mean
-    if t > 1:
-        sd = math.sqrt(sum((v - mean) ** 2 for v in values) / (t - 1))
-        half = z * sd / math.sqrt(t)
-        out["ci_low"], out["ci_high"] = max(0.0, mean - half), min(1.0, mean + half)
+    out["ci_low"], out["ci_high"] = _wilson_fraction(mean, t, z)
     return out
+
+
+def _wilson_fraction(p: float, n: int, z: float = Z_95) -> tuple[float, float]:
+    """Wilson interval for an observed fraction p of n trials (p need not be k/n exactly)."""
+    denom = 1 + z * z / n
+    center = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, center - half), min(1.0, center + half)
 
 
 def summarize_samples(samples: Iterable[dict], ks: Iterable[int] | None = None) -> dict:

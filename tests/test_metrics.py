@@ -123,7 +123,19 @@ def test_pass_at_k_summary_excludes_harness_errors_and_skips_short_tasks():
     s = pass_at_k_summary({"a": ["passed", "harness_error"], "b": ["wrong_answer"] * 3}, 2)
     assert s["n_tasks"] == 1 and s["tasks_skipped"] == 1
     assert s["estimate"] == 0.0
-    assert s["ci_low"] is None  # one task: no spread to estimate
+    assert s["ci_low"] == 0.0 and s["ci_high"] > 0.5  # one task says little
+
+
+def test_pass_at_k_interval_does_not_collapse_when_every_task_passes():
+    s = pass_at_k_summary({str(i): ["passed"] for i in range(5)}, 1)
+    assert s["estimate"] == 1.0 and s["ci_high"] == 1.0
+    assert s["ci_low"] < 0.6  # five tasks can't prove a 100% pass rate
+
+
+def test_pass_at_1_with_one_sample_per_task_matches_wilson_over_tasks():
+    by_task = {str(i): ["passed" if i < 7 else "wrong_answer"] for i in range(10)}
+    s = pass_at_k_summary(by_task, 1)
+    assert (s["ci_low"], s["ci_high"]) == pytest.approx(wilson_interval(7, 10))
 
 
 def test_summarize_samples_picks_k_from_the_samples_per_task():
