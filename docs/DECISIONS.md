@@ -483,8 +483,13 @@ approved (HumanEval+, three Claude tiers plus an optional local model, a $60 cap
   inputs together), not per input as in EvalPlus, so a very slow but correct solution can score
   `timeout` here and pass there. The model's code runs in the same Python process as the test
   (as with every task): the sandbox protects the host, but a solution written to game the
-  checker could patch it (the known gap in D6). Results are HumanEval+ (base and added inputs together); the original
-  HumanEval score is not reported separately.
+  checker could patch it (the known gap in D6).
+- **Two scores from one run.** The original inputs and EvalPlus's added inputs are separate test
+  functions (`test_base_inputs`, `test_plus_inputs`), and every sample records each one's
+  outcome. pass@1 is the HumanEval+ score (both must pass); "HumanEval (base) pass@1" counts a
+  sample whose base test passed. The gap is what the added inputs catch. A sample killed for
+  time or memory leaves no per-test outcomes, so it counts as a base failure even if its base
+  test had passed: the base score can only be understated, never inflated.
 
 ### D28. pass@k with a task-level interval
 - pass@k uses the unbiased estimator of Chen et al. (2021), averaged over tasks. pass@1 is always
