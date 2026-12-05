@@ -187,3 +187,37 @@ not rank them, and overlapping intervals mean the data can't separate them.</p>
 {"".join(_detail(d, m) for d, m in docs)}
 </main></body></html>
 """
+
+
+def build_results_markdown(store: ResultsStore) -> str:
+    """The same latest-run-per-model results as a Markdown table, for the README."""
+    rows = []
+    for r in store.latest_runs_by_model():
+        doc = store.get_run(r["run_id"])
+        if doc is None:
+            continue
+        m = summarize_samples(store.sample_results(r["run_id"]))
+        pk = m["pass_at_k"]["1"]
+        o = m["overall"]
+        c = o["counts"]
+        other = sum(
+            v
+            for k, v in c.items()
+            if k not in ("passed", "wrong_answer", "runtime_error", "syntax_error", "timeout")
+        )
+        totals = doc.get("totals") or {}
+        kind = "MOCK" if doc.get("is_mock") else "real"
+        flag = " (INCOMPLETE)" if doc.get("incomplete") else ""
+        rows.append(
+            f"| `{doc['model']['id']}`{flag} | {kind} | {benchmark_label(list(m['by_task']))} "
+            f"| **{_pct(pk['estimate'])}** | {_pct(pk['ci_low'])} – {_pct(pk['ci_high'])} "
+            f"| {o['passed']}/{o['n_scored']} | {c.get('wrong_answer', 0)} "
+            f"| {c.get('runtime_error', 0)} | {c.get('syntax_error', 0)} | {c.get('timeout', 0)} "
+            f"| {other} | {_money(totals.get('cost_usd'))} | `{doc['run_id']}` |"
+        )
+    head = (
+        "| model | data | benchmark | pass@1 | 95% CI (tasks) | passed/scored | wrong answer "
+        "| runtime error | syntax error | timeout | other | cost | run |\n"
+        "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"
+    )
+    return head + "\n" + "\n".join(rows) + "\n"

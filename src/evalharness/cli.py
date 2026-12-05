@@ -223,6 +223,13 @@ def cmd_results_page(args) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(build_results_page(ResultsStore(args.db)), encoding="utf-8")
+    if args.markdown:
+        from .results_page import build_results_markdown
+
+        md = Path(args.markdown)
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(build_results_markdown(ResultsStore(args.db)), encoding="utf-8")
+        print(f"wrote {md}")
     print(f"wrote {out}")
     return 0
 
@@ -371,6 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pg = sub.add_parser("results-page", help="write an HTML page of the latest run per model")
     pg.add_argument("--out", default="results/index.html")
+    pg.add_argument("--markdown", help="also write the table as Markdown to this file")
     pg.set_defaults(fn=cmd_results_page)
 
     sv = sub.add_parser("serve", help="read-only HTTP API over the results database")

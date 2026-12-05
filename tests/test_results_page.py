@@ -76,3 +76,20 @@ def test_benchmark_label_for_the_original_tasks():
 
     assert benchmark_label(["rle_encode", "merge_intervals"]) == "sample tasks (2)"
     assert benchmark_label(["HumanEval_000"]) == "HumanEval+ (1 tasks)"
+
+
+def test_markdown_table_has_pass_at_1_failure_breakdown_and_labels(tmp_path):
+    from evalharness.results_page import build_results_markdown
+
+    store = ResultsStore(tmp_path / "r.sqlite")
+    store.save_run(make_run("m1", {"rle_encode": ["passed", "timeout"]}))
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["syntax_error"]}
+    store.save_run(_real(make_run("h1", cats)))
+    md = build_results_markdown(store)
+    lines = md.strip().splitlines()
+    assert lines[0].startswith("| model | data | benchmark | pass@1")
+    assert len(lines) == 4  # header, separator, one row per model
+    real = next(line for line in lines if "claude-haiku-5-5" in line)
+    assert "| real | HumanEval+ (2 tasks) | **50.0%** |" in real
+    assert "| 1/2 | 0 | 0 | 1 | 0 | 0 |" in real  # one syntax error
+    assert "| MOCK |" in next(line for line in lines if "`m1`" in line)
