@@ -169,6 +169,17 @@ def test_humaneval_base_counts_a_base_pass_that_failed_plus_inputs():
     assert m["humaneval_base"]["n_tasks"] == 3
 
 
+def test_a_killed_sample_counts_as_a_base_failure_not_a_missing_one():
+    # Found in review: a timeout leaves no per-test outcomes. Dropping it from the base
+    # denominator inflated the base score (here it would have read 100%).
+    samples = [_he("HumanEval_000", "passed", "passed"), _he("HumanEval_000", "timeout")]
+    m = summarize_samples(samples)
+    assert m["pass_at_k"]["1"]["estimate"] == pytest.approx(0.5)
+    assert m["humaneval_base"]["estimate"] == pytest.approx(0.5)
+    all_timeouts = [_he("HumanEval_000", "passed", "passed"), _he("HumanEval_001", "timeout")]
+    assert summarize_samples(all_timeouts)["humaneval_base"]["n_tasks"] == 2
+
+
 def test_humaneval_base_is_absent_for_other_benchmarks():
     samples = [{"task": {"id": "rle_encode"}, "result": {"category": "passed", "tests": {}}}]
     assert summarize_samples(samples)["humaneval_base"] is None

@@ -161,24 +161,20 @@ def humaneval_base_by_task(samples: list[dict]) -> dict[str, list[str]]:
     """Categories as if only the original HumanEval inputs counted (HumanEval+ tasks only).
 
     A sample passes on base inputs when its `test_base_inputs` passed, even if EvalPlus's added
-    inputs then failed it. Harness errors stay harness errors (excluded). Returns {} when no
-    sample has split tests, so other benchmarks are untouched.
+    inputs then failed it. Every other sample keeps its own category: a sample killed for time
+    or memory leaves no per-test outcomes, so it counts as a base failure (understating, never
+    inflating, the base score). Harness errors stay harness errors (excluded). Returns {} when
+    no sample has split tests, so other benchmarks are untouched.
     """
+    if not any(BASE_TEST in (s["result"].get("tests") or {}) for s in samples):
+        return {}
     by_task: dict[str, list[str]] = {}
     for s in samples:
         tests = s["result"].get("tests") or {}
         cat = s["result"]["category"]
-        if BASE_TEST not in tests and cat != Category.HARNESS_ERROR:
-            continue
-        if cat == Category.HARNESS_ERROR:
-            base_cat = cat
-        elif tests.get(BASE_TEST) == "passed":
-            base_cat = Category.PASSED
-        else:
-            base_cat = cat
-        by_task.setdefault(s["task"]["id"], []).append(str(base_cat))
-    if not any(BASE_TEST in (s["result"].get("tests") or {}) for s in samples):
-        return {}
+        if cat != Category.HARNESS_ERROR and tests.get(BASE_TEST) == "passed":
+            cat = Category.PASSED
+        by_task.setdefault(s["task"]["id"], []).append(str(cat))
     return by_task
 
 
