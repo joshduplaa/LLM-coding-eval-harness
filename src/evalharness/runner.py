@@ -72,6 +72,18 @@ def _now() -> str:
 TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
 
 
+def per_test_outcomes(sandbox_summary: dict | None) -> dict[str, str]:
+    """Each test function's outcome ("passed", "failed", ...), keyed by function name. A failure
+    in setup or teardown wins over a passed call."""
+    out: dict[str, str] = {}
+    for r in ((sandbox_summary or {}).get("report") or {}).get("results") or []:
+        name = str(r.get("nodeid", "")).rsplit("::", 1)[-1]
+        outcome = r.get("outcome")
+        if name and outcome and (out.get(name) in (None, "passed")):
+            out[name] = outcome
+    return out
+
+
 def task_files(task: Task, solution_code: str) -> dict[str, str]:
     """The files one sandbox run gets. A task's prelude (a benchmark prompt's imports and helper
     functions) goes before the solution, so the solution's own definitions win."""
@@ -267,7 +279,7 @@ def evaluate(
                     "generated_code": code,
                     "generation_latency_s": round(completion.latency_s, 4),
                     "generation": completion.accounting(),
-                    "result": verdict.to_dict(),
+                    "result": {**verdict.to_dict(), "tests": per_test_outcomes(sandbox_summary)},
                     "sandbox": sandbox_summary,
                     "finished_at": _now(),
                 }

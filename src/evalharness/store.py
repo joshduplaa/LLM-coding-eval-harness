@@ -197,9 +197,17 @@ class ResultsStore:
         """The minimum `metrics.summarize_samples` needs, without loading full records."""
         with self._connect() as db:
             rows = db.execute(
-                "SELECT task_id, category FROM samples WHERE run_id = ?", (run_id,)
+                "SELECT task_id, category, json_extract(record, '$.result.tests') AS tests "
+                "FROM samples WHERE run_id = ?",
+                (run_id,),
             ).fetchall()
-        return [{"task": {"id": r["task_id"]}, "result": {"category": r["category"]}} for r in rows]
+        return [
+            {
+                "task": {"id": r["task_id"]},
+                "result": {"category": r["category"], "tests": json.loads(r["tests"] or "{}")},
+            }
+            for r in rows
+        ]
 
 
 def _bools(row: dict) -> dict:

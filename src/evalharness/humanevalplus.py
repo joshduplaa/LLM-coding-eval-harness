@@ -50,7 +50,7 @@ DEFAULT_CACHE = REPO_ROOT / ".cache" / f"HumanEvalPlus-{RELEASE_VERSION}.jsonl.g
 # Wall-clock limit for one task's whole test file: the reference and the model's solution on
 # every input. The slowest canonical solutions finish in well under a second; validate checks it.
 TASK_TIMEOUT_S = 30
-TASK_FORMAT_VERSION = "3"  # bump when the generated files change
+TASK_FORMAT_VERSION = "4"  # bump when the generated files change
 
 
 @dataclass(frozen=True)
@@ -185,18 +185,29 @@ def _short(value, limit=160):
     return text if len(text) <= limit else text[:limit] + "...<truncated>"
 
 
-def test_humanevalplus():
+def _check(start, stop):
     from solution import {entry_point} as candidate
 
     # One input at a time: some outputs are lists of a million numbers (HumanEval/130), so
     # holding every expected output at once would not fit the sandbox's memory limit.
-    for i, args in enumerate(INPUTS):
+    for i in range(start, stop):
+        args = INPUTS[i]
         exp = _REF[ENTRY_POINT](*copy.deepcopy(args))
         out = candidate(*copy.deepcopy(args))
         kind = "base" if i < N_BASE else "plus"
         assert _matches(args, out, exp), (
             f"{{kind}} input #{{i}} {{_short(args)}}: expected {{_short(exp)}}, got {{_short(out)}}"
         )
+
+
+def test_base_inputs():
+    """The original HumanEval inputs. Passing only this is a HumanEval (not HumanEval+) pass."""
+    _check(0, N_BASE)
+
+
+def test_plus_inputs():
+    """The inputs EvalPlus added."""
+    _check(N_BASE, len(INPUTS))
 '''
 
 

@@ -172,6 +172,13 @@ def print_report(
             f"  pass@{k} = {pk['estimate']:.1%}  95% CI {ci} over {pk['n_tasks']} tasks "
             "(unbiased estimator, mean over tasks; interval treats tasks as the units)"
         )
+    hb = m.get("humaneval_base")
+    if hb and hb["estimate"] is not None:
+        print(
+            f"  HumanEval (original inputs only) pass@1 = {hb['estimate']:.1%}  "
+            f"95% CI [{hb['ci_low']:6.1%}, {hb['ci_high']:6.1%}]: the gap to pass@1 above is "
+            "what EvalPlus's added inputs catch"
+        )
     for label, s in [("overall", m["overall"]), *m["by_task"].items()]:
         if s["warning"]:
             print(f"  WARNING ({label}): {s['warning']}")

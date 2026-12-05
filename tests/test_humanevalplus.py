@@ -142,7 +142,7 @@ def test_import_writes_loadable_tasks(tasks_dir: Path):
     assert task.entry_point == "make_palindrome"
     assert task.signature == "def make_palindrome(string: str) -> str:"
     assert task.prelude == HELPER_PROMPT
-    assert task.version == "0.1.10+format3"
+    assert task.version == "0.1.10+format4"
     assert "incorrect_stub" in task.incorrect_solutions
     assert (tasks_dir / "SOURCE.md").read_text().count(hep.RELEASE_SHA256) == 1
 
@@ -237,3 +237,31 @@ def test_unknown_prompt_style_is_rejected(tasks_dir: Path):
     toml.write_text(toml.read_text().replace('"complete"', '"chat"'))
     with pytest.raises(HarnessError, match="prompt_style"):
         load_task(tasks_dir / "HumanEval_000")
+
+
+def test_per_test_outcomes_reads_the_sandbox_report():
+    from evalharness.runner import per_test_outcomes
+
+    report = {
+        "results": [
+            {"nodeid": "test_x.py::test_base_inputs", "when": "call", "outcome": "passed"},
+            {"nodeid": "test_x.py::test_plus_inputs", "when": "call", "outcome": "passed"},
+            {"nodeid": "test_x.py::test_plus_inputs", "when": "teardown", "outcome": "failed"},
+        ]
+    }
+    assert per_test_outcomes({"report": report}) == {
+        "test_base_inputs": "passed",
+        "test_plus_inputs": "failed",  # a failed teardown wins over a passed call
+    }
+    assert per_test_outcomes({}) == {}
+    assert per_test_outcomes({"report": None}) == {}
+    assert per_test_outcomes(None) == {}  # refused or failed calls never reach the sandbox
+
+
+def test_base_and_plus_inputs_are_separate_tests(tasks_dir: Path, tmp_path: Path):
+    # Right on the original inputs (3.5), wrong on EvalPlus's (1.33, 123.456).
+    code = "def truncate_number(n):\n    return 0.5\n"
+    result = run_generated_test(tasks_dir / "HumanEval_002", code, tmp_path)
+    assert result.returncode == 1
+    assert "1 failed, 1 passed" in result.stdout
+    assert "test_plus_inputs" in result.stdout and "plus input #1" in result.stdout

@@ -146,3 +146,31 @@ def test_summarize_samples_picks_k_from_the_samples_per_task():
     assert list(summarize_samples(one_each)["pass_at_k"]) == ["1"]
     five_each = [sample(t, "passed") for t in "ab" for _ in range(5)]
     assert list(summarize_samples(five_each)["pass_at_k"]) == ["1", "5"]
+
+
+# --- HumanEval (original inputs only) score --------------------------------------------------
+
+
+def _he(task, cat, base=None):
+    tests = {} if base is None else {"test_base_inputs": base, "test_plus_inputs": "failed"}
+    return {"task": {"id": task}, "result": {"category": cat, "tests": tests}}
+
+
+def test_humaneval_base_counts_a_base_pass_that_failed_plus_inputs():
+    samples = [
+        _he("HumanEval_000", "passed", "passed"),
+        _he("HumanEval_001", "wrong_answer", "passed"),  # caught only by EvalPlus inputs
+        _he("HumanEval_002", "wrong_answer", "failed"),
+        _he("HumanEval_003", "harness_error"),  # excluded, as everywhere
+    ]
+    m = summarize_samples(samples)
+    assert m["pass_at_k"]["1"]["estimate"] == pytest.approx(1 / 3)
+    assert m["humaneval_base"]["estimate"] == pytest.approx(2 / 3)
+    assert m["humaneval_base"]["n_tasks"] == 3
+
+
+def test_humaneval_base_is_absent_for_other_benchmarks():
+    samples = [{"task": {"id": "rle_encode"}, "result": {"category": "passed", "tests": {}}}]
+    assert summarize_samples(samples)["humaneval_base"] is None
+    old_records = [{"task": {"id": "rle_encode"}, "result": {"category": "passed"}}]
+    assert summarize_samples(old_records)["humaneval_base"] is None

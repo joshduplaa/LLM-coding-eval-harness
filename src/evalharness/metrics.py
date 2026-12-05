@@ -154,16 +154,47 @@ def _wilson_fraction(p: float, n: int, z: float = Z_95) -> tuple[float, float]:
     return max(0.0, center - half), min(1.0, center + half)
 
 
+BASE_TEST = "test_base_inputs"
+
+
+def humaneval_base_by_task(samples: list[dict]) -> dict[str, list[str]]:
+    """Categories as if only the original HumanEval inputs counted (HumanEval+ tasks only).
+
+    A sample passes on base inputs when its `test_base_inputs` passed, even if EvalPlus's added
+    inputs then failed it. Harness errors stay harness errors (excluded). Returns {} when no
+    sample has split tests, so other benchmarks are untouched.
+    """
+    by_task: dict[str, list[str]] = {}
+    for s in samples:
+        tests = s["result"].get("tests") or {}
+        cat = s["result"]["category"]
+        if BASE_TEST not in tests and cat != Category.HARNESS_ERROR:
+            continue
+        if cat == Category.HARNESS_ERROR:
+            base_cat = cat
+        elif tests.get(BASE_TEST) == "passed":
+            base_cat = Category.PASSED
+        else:
+            base_cat = cat
+        by_task.setdefault(s["task"]["id"], []).append(str(base_cat))
+    if not any(BASE_TEST in (s["result"].get("tests") or {}) for s in samples):
+        return {}
+    return by_task
+
+
 def summarize_samples(samples: Iterable[dict], ks: Iterable[int] | None = None) -> dict:
     """Overall and per-task summaries from sample records ({"task": {"id"}, "result": {...}})."""
-    rows = [(s["task"]["id"], s["result"]["category"]) for s in samples]
+    samples_list = list(samples)
+    rows = [(s["task"]["id"], s["result"]["category"]) for s in samples_list]
     by_task: dict[str, list[str]] = {}
     for task_id, cat in rows:
         by_task.setdefault(task_id, []).append(cat)
     if ks is None:  # pass@1 always; pass@5 and pass@10 once every task has that many samples
         fewest = min((len(c) for c in by_task.values()), default=0)
         ks = [1, *(k for k in (5, 10) if fewest >= k)]
+    base = humaneval_base_by_task(samples_list)
     return {
+        "humaneval_base": pass_at_k_summary(base, 1) if base else None,
         "overall": summarize(cat for _, cat in rows).to_dict(),
         "by_task": {t: summarize(cats).to_dict() for t, cats in sorted(by_task.items())},
         "pass_at_k": {str(k): pass_at_k_summary(by_task, k) for k in ks},
