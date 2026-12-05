@@ -231,6 +231,48 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_estimate(args) -> int:
+    """Price a paid run before running it. Uses only the price table and the prompts: no model
+    client is created, no credentials are read, and nothing is sent anywhere."""
+    from . import pricing
+    from .prompts import build_prompt
+
+    for model in args.model:
+        pricing.price_for(model)  # unknown model: fail before printing anything
+    tasks = load_tasks(_tasks_dir(args.tasks_dir), args.task)
+    max_tokens = args.max_tokens or DEFAULT_MAX_TOKENS["ClaudeModel"]
+    per_request_in = [pricing.estimate_input_tokens(build_prompt(t)) for t in tasks]
+    n = len(tasks) * args.samples
+    print(
+        f"{len(tasks)} tasks x {args.samples} samples = {n} requests; "
+        f"~{sum(per_request_in) * args.samples:,} input tokens (over-estimated); "
+        f"max_tokens={max_tokens}; prices as of {pricing.PRICES_AS_OF}"
+    )
+    typical_label = f"if ~{args.assume_output_tokens} out/req"
+    print(f"  {'model':20} {'worst case':>11} {typical_label:>20}")
+    total_worst = 0.0
+
+    def run_cost(model: str, out_tokens: int) -> float:
+        # Priced per request: some prices depend on one request's size (Haiku over 100K).
+        one_pass = sum(
+            pricing.cost_usd(model, {"input_tokens": i, "output_tokens": out_tokens})
+            for i in per_request_in
+        )
+        return one_pass * args.samples
+
+    for model in args.model:
+        worst = run_cost(model, max_tokens)
+        typical = run_cost(model, args.assume_output_tokens)
+        total_worst += worst
+        print(f"  {model:20} ${worst:10.2f} ${typical:19.2f}")
+    print(f"  {'TOTAL':20} ${total_worst:10.2f}")
+    print(
+        "worst case = every response uses all of max_tokens (thinking counts as output); "
+        "--max-cost-usd stops a run before it can pass its cap either way."
+    )
+    return 0
+
+
 def cmd_fetch_humanevalplus(args: argparse.Namespace) -> int:
     from . import humanevalplus as hep
 
@@ -283,6 +325,26 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--temperature", type=float, default=0.0)
     r.add_argument("--out", default="runs", help="directory for run records")
     r.set_defaults(fn=cmd_run)
+
+    es = sub.add_parser(
+        "estimate", help="price a paid run from the price table, without calling any API"
+    )
+    es.add_argument(
+        "--model",
+        action="append",
+        required=True,
+        help="claude-haiku-5-5 / claude-sonnet-5-5 / claude-opus-5-5 (repeatable)",
+    )
+    es.add_argument("--task", action="append", help="task id (repeatable; default: all)")
+    es.add_argument("--samples", type=int, default=1, help="samples per task")
+    es.add_argument("--max-tokens", type=int, help="output token limit per sample")
+    es.add_argument(
+        "--assume-output-tokens",
+        type=int,
+        default=2000,
+        help="output tokens per response for the typical-case column (default: 2000)",
+    )
+    es.set_defaults(fn=cmd_estimate)
 
     fh = sub.add_parser(
         "fetch-humanevalplus",
