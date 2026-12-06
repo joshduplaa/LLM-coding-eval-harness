@@ -1,5 +1,10 @@
 # Decision brief (end of Milestone 6)
 
+> **Outcome (2026-12-05):** Joshua accepted the recommendations: HumanEval+, three Claude
+> tiers plus an optional local open model, a $60 cap, no cloud. They were built in V2
+> Milestones 1–2 (DECISIONS.md D24–D31). Local results are published; the paid runs are ready
+> and waiting for credentials (README, "Paid Claude runs"). The text below is the original brief.
+
 Everything the brief asked for has been built and checked with a **mock model** only. The six
 questions below are decisions for Joshua. Each one has a recommendation, the cost, and the
 tradeoffs. Nothing here has been acted on: no API key, no paid call, no cloud resource.
