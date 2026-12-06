@@ -72,5 +72,4 @@ counted as a model failure.
 
 ## Out of scope unless needed
 
-Real model APIs (need approval), multiple languages, parallel execution, authentication,
-and a web UI.
+Multiple languages, authentication, and an interactive web UI (the results page is static).
