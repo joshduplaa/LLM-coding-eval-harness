@@ -21,7 +21,7 @@ from .errors import HarnessError
 from .metrics import summarize_samples
 from .models import CLAUDE_EFFORTS, GenerationParams, make_model
 from .pricing import Budget
-from .runner import evaluate, validate_task
+from .runner import evaluate, new_run_id, validate_task
 from .sandbox import DEFAULT_BACKEND, DEFAULT_IMAGE, DEFAULT_RUNTIME, SandboxLimits
 from .store import DEFAULT_DB, ResultsStore
 from .tasks import DEFAULT_TASKS_DIR, load_tasks
@@ -62,6 +62,26 @@ def cmd_validate(args) -> int:
 DEFAULT_MAX_TOKENS = {"ClaudeModel": 8000, "LocalModel": 4096, "MockModel": 1024}
 
 
+CHECKPOINT_SUFFIX = ".partial.jsonl"
+
+
+def read_checkpoint(path: Path) -> list[dict]:
+    """Sample records from a checkpoint. A torn last line (the process died mid-write) is
+    dropped: that sample is simply redone."""
+    records = []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for n, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            if n == len(lines) - 1:
+                break
+            raise HarnessError(f"{path}: line {n + 1} is not valid JSON") from None
+    return records
+
+
 def cmd_run(args) -> int:
     tasks = load_tasks(_tasks_dir(args.tasks_dir), args.task)
     model = make_model(args.model, tasks)
@@ -83,7 +103,26 @@ def cmd_run(args) -> int:
         f"sandbox={_sandbox_label(args.runtime)}{cap}"
     )
 
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resume = None
+    if args.resume:
+        ckpt = Path(args.resume)
+        if not ckpt.name.endswith(CHECKPOINT_SUFFIX):
+            raise HarnessError(f"--resume takes a <run_id>{CHECKPOINT_SUFFIX} checkpoint file")
+        run_id = ckpt.name.removesuffix(CHECKPOINT_SUFFIX)
+        resume = read_checkpoint(ckpt)
+        print(f"resuming {run_id}: {len(resume)} sample(s) already scored will not be redone")
+    else:
+        run_id = new_run_id()
+        ckpt = out_dir / f"{run_id}{CHECKPOINT_SUFFIX}"
+    resumed_keys = {(r["task"]["id"], r["sample_index"]) for r in resume or []}
+
     def show(rec: dict) -> None:
+        if (rec["task"]["id"], rec["sample_index"]) not in resumed_keys:
+            # Checkpoint first: if the process dies, everything paid for so far is kept (D31).
+            with ckpt.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
         r = rec["result"]
         dur = rec["sandbox"]["duration_s"] if rec["sandbox"] else 0.0
         cost = rec["generation"]["cost_usd"]
@@ -103,13 +142,17 @@ def cmd_run(args) -> int:
         on_sample=show,
         runtime=args.runtime,
         budget=Budget(args.max_cost_usd),
+        run_id=run_id,
+        resume=resume,
     )
 
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{run['run_id']}.json"
     path.write_text(json.dumps(run, indent=2), encoding="utf-8")
-    ResultsStore(args.db).save_run(run)
+    ResultsStore(args.db).save_run(run, replace=resume is not None)
+    if run.get("incomplete") is None:
+        ckpt.unlink(missing_ok=True)  # the full record now holds every sample
+    else:
+        print(f"checkpoint kept; continue with: evalharness run ... --resume {ckpt}")
 
     print()
     print_report(
@@ -350,6 +393,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--temperature", type=float, default=0.0)
     r.add_argument("--out", default="runs", help="directory for run records")
+    r.add_argument(
+        "--resume",
+        metavar="CHECKPOINT",
+        help="continue a stopped run from its runs/<run_id>.partial.jsonl checkpoint",
+    )
     r.set_defaults(fn=cmd_run)
 
     es = sub.add_parser(

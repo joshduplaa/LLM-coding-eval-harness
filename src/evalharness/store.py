@@ -88,10 +88,14 @@ class ResultsStore:
         finally:
             db.close()
 
-    def save_run(self, run: dict) -> None:
+    def save_run(self, run: dict, replace: bool = False) -> None:
+        """Store a run. A run id that already exists is refused unless `replace` is set (a
+        resumed run replaces its earlier, incomplete self in one transaction)."""
         doc = {k: v for k, v in run.items() if k != "samples"}
         try:
             with self._connect() as db:
+                if replace:  # samples go too: ON DELETE CASCADE
+                    db.execute("DELETE FROM runs WHERE run_id = ?", (run["run_id"],))
                 db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (

@@ -521,3 +521,16 @@ approved (HumanEval+, three Claude tiers plus an optional local model, a $60 cap
   ~2,000 output tokens per response is about $11.
 - The script refuses to start without credentials and never stores them; the provider console's
   spend limit remains the backstop.
+
+### D31. Runs checkpoint every sample and can resume
+- A run record used to be written only at the end, so a crash, a lost terminal or a laptop going
+  to sleep halfway through a paid run lost everything already paid for. Now every scored sample
+  is appended to `runs/<run_id>.partial.jsonl` as it finishes (before it is printed).
+- `evalharness run ... --resume runs/<run_id>.partial.jsonl` keeps the same run id, reuses the
+  samples already scored exactly as they were (never regenerating them), charges their cost to
+  the new `--max-cost-usd` first so the cap still covers the whole run, and generates only the
+  missing ones. It refuses a checkpoint from another model or from a task whose content has
+  changed. A torn last line (the process died mid-write) is dropped and that sample redone.
+- The checkpoint is deleted only when the run completes. A run stopped by its budget keeps it,
+  so it can be continued with a higher cap. The resumed run replaces its incomplete copy in the
+  database in one transaction.

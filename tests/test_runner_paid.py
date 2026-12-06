@@ -113,6 +113,44 @@ def test_setup_error_stops_the_run_but_keeps_finished_samples(one_task):
     assert run["budget"]["spent_usd"] == pytest.approx(0.01)  # the reservation was released
 
 
+def test_a_budget_stopped_run_resumes_without_paying_twice(one_task):
+    # First attempt: cap $0.05 stops after 4 of 6 samples (see the budget test above).
+    first = evaluate(
+        one_task, FakePaid(one_task), GenerationParams(), samples=6, budget=Budget(0.05)
+    )
+    assert len(first["samples"]) == 4 and first["incomplete"]["reason"] == "budget"
+    # Resume with a $0.10 cap for the whole run: $0.04 is already spent, so 2 more fit.
+    model = FakePaid(one_task)
+    run = evaluate(
+        one_task,
+        model,
+        GenerationParams(),
+        samples=6,
+        budget=Budget(0.10),
+        run_id=first["run_id"],
+        resume=first["samples"],
+    )
+    assert model.calls == 2  # only the missing samples were generated
+    assert run["run_id"] == first["run_id"] and run["resumed_samples"] == 4
+    assert [s["sample_index"] for s in run["samples"]] == list(range(6))
+    assert run["samples"][:4] == first["samples"]  # kept exactly as scored
+    assert run["incomplete"] is None
+    assert run["totals"]["cost_usd"] == pytest.approx(0.06)
+    assert run["budget"]["spent_usd"] == pytest.approx(0.06)
+
+
+def test_resume_refuses_another_model_or_a_changed_task(one_task):
+    from evalharness.errors import HarnessError
+
+    first = evaluate(one_task, FakePaid(one_task), GenerationParams(), budget=Budget(1.0))
+    other = [{**s, "model_id": "mock/someone-else"} for s in first["samples"]]
+    with pytest.raises(HarnessError, match="checkpoint is for"):
+        evaluate(one_task, FakePaid(one_task), GenerationParams(), budget=Budget(1.0), resume=other)
+    stale = [{**s, "task": {**s["task"], "content_hash": "0" * 64}} for s in first["samples"]]
+    with pytest.raises(HarnessError, match="changed since it was scored"):
+        evaluate(one_task, FakePaid(one_task), GenerationParams(), budget=Budget(1.0), resume=stale)
+
+
 def test_truncated_responses_are_counted_and_scored_as_written(one_task):
     model = FakePaid(one_task, script=["truncate", "ok", "truncate"])
     run = evaluate(one_task, model, GenerationParams(), samples=3, budget=Budget(1.0))

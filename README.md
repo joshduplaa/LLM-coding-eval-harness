@@ -50,6 +50,7 @@ built around the ways it goes wrong:
 | A single number with no uncertainty | pass@k with the unbiased estimator and a task-level 95% interval; per-sample Wilson intervals; `n` always shown. |
 | "We changed the prompt" breaks comparability | Every sample stores the prompt, template version, task content hash, model parameters, served model id, and harness version. |
 | A runaway bill | Paid models refuse to run without `--max-cost-usd`; the worst case is reserved before every request, so a run can't pass its cap. `evalharness estimate` prices a run without calling any API. |
+| A crash halfway through a paid run | Every scored sample is checkpointed as it finishes; `run --resume` continues the same run without regenerating (or paying for) anything already scored. |
 
 ## Architecture
 
@@ -67,7 +68,7 @@ flowchart LR
 
 The full picture, including the trust boundary inside the sandbox, is under
 [How it works](#how-it-works). Every design choice is recorded with its reasoning in
-[docs/DECISIONS.md](docs/DECISIONS.md) (D1–D30).
+[docs/DECISIONS.md](docs/DECISIONS.md) (D1–D31).
 
 > **Status:** v0.8.0. V1 (sandbox, scoring, statistics, API, CI, Kubernetes, Terraform draft)
 > and V2 Milestones 1–2 (real models, HumanEval+, pass@k) are done. The paid Claude runs are
@@ -177,6 +178,10 @@ scripts/run_claude_humanevalplus.sh     # shows the estimate, asks, then runs al
 | `claude-sonnet-5-5` | 1 | $13.24 | $14 | $3.40 |
 | `claude-opus-5-5` | 1 | $26.48 | $27 | $6.80 |
 | **total** | | **$43.03** | **$45** | **$11.05** |
+
+If a run is interrupted (crash, closed terminal, laptop asleep), continue it with
+`uv run evalharness --tasks-dir benchmarks/humanevalplus run --model <model> --samples <n> --effort medium --max-cost-usd <cap> --resume runs/<run_id>.partial.jsonl`:
+samples already scored are kept and their cost counts toward the cap ([D31](docs/DECISIONS.md#d31-runs-checkpoint-every-sample-and-can-resume)).
 
 Each cap sits above its run's worst case, so no run can stop early for budget, and the total
 stays under the $60 approved in the [decision brief](docs/DECISION_BRIEF.md) ([D30](docs/DECISIONS.md#d30-the-paid-claude-plan-ready-to-run)).
