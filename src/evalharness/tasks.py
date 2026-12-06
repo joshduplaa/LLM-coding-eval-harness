@@ -7,6 +7,12 @@ A task is a directory:
         tests/test_*.py           pytest tests; they `from solution import <entry_point>`
         reference/solution.py     known-correct solution (must pass every test)
         reference/incorrect_*.py  intentionally wrong solutions (each must fail)
+        prelude.py                optional: code placed before the model's solution (imports and
+                                  helper functions a benchmark prompt already provides)
+
+`prompt_style` (optional, default "spec") picks the prompt template: "spec" shows the title,
+description and signature; "complete" shows `description` as Python code to complete, the
+HumanEval style (see prompts.py).
 
 `content_hash` is a SHA-256 over every file in the directory, so a run record pins exactly which
 task content was scored, even if someone edits a task without bumping `version`.
@@ -22,6 +28,7 @@ from pathlib import Path
 from .errors import HarnessError
 
 REQUIRED_KEYS = ("id", "version", "title", "entry_point", "signature", "description")
+PROMPT_STYLES = ("spec", "complete")
 DEFAULT_TASKS_DIR = Path(__file__).resolve().parents[2] / "tasks"
 
 
@@ -39,6 +46,8 @@ class Task:
     reference_solution: str = field(repr=False)
     incorrect_solutions: dict[str, str] = field(repr=False)
     content_hash: str = ""
+    prompt_style: str = "spec"
+    prelude: str = field(default="", repr=False)
 
 
 def _hash_dir(path: Path) -> str:
@@ -78,6 +87,12 @@ def load_task(path: Path) -> Task:
     if not incorrect:
         raise HarnessError(f"{path}: needs at least one reference/incorrect_*.py")
 
+    prompt_style = meta.get("prompt_style", "spec")
+    if prompt_style not in PROMPT_STYLES:
+        raise HarnessError(f"{meta_path}: prompt_style must be one of {PROMPT_STYLES}")
+    prelude_path = path / "prelude.py"
+    prelude = prelude_path.read_text(encoding="utf-8") if prelude_path.is_file() else ""
+
     return Task(
         id=meta["id"],
         version=str(meta["version"]),
@@ -91,6 +106,8 @@ def load_task(path: Path) -> Task:
         reference_solution=ref.read_text(encoding="utf-8"),
         incorrect_solutions=incorrect,
         content_hash=_hash_dir(path),
+        prompt_style=prompt_style,
+        prelude=prelude,
     )
 
 

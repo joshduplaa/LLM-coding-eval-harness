@@ -1,8 +1,8 @@
 # Convenience targets. Docker commands use your active context (`docker context show`).
 SANDBOX_IMAGE ?= evalharness-sandbox:0.2.0
-SERVICE_IMAGE ?= evalharness-service:0.7.0
+SERVICE_IMAGE ?= evalharness-service:0.8.0
 
-.PHONY: tf-check cluster-up cluster-down evaluator-image k8s-images deploy k8s-eval dashboard test-k8s install sandbox-image service-image images smoke ci lint lint-workflows format test test-unit test-gvisor validate demo
+.PHONY: tf-check cluster-up cluster-down evaluator-image k8s-images deploy k8s-eval dashboard test-k8s install sandbox-image service-image images smoke ci lint lint-workflows format test test-unit test-gvisor validate demo humanevalplus validate-humanevalplus
 
 install:            ## create .venv and install the package + dev tools
 	uv sync
@@ -43,12 +43,18 @@ test-gvisor:        ## the same suite with every sandbox under gVisor (runsc mus
 validate:           ## check every task's tests accept the reference and reject incorrect ones
 	uv run evalharness validate
 
+humanevalplus:      ## download HumanEval+ (pinned, sha256-checked) into benchmarks/humanevalplus
+	uv run evalharness fetch-humanevalplus
+
+validate-humanevalplus: humanevalplus ## validate all 164 HumanEval+ tasks in the sandbox
+	uv run evalharness --tasks-dir benchmarks/humanevalplus validate
+
 demo:               ## one end-to-end run with the mixed mock model
 	uv run evalharness run --model mock-mixed --samples 2
 
 # ---- Milestone 4: local Kubernetes (kind) ----
 CLUSTER ?= evalharness
-EVALUATOR_IMAGE ?= evalharness-evaluator:0.7.0
+EVALUATOR_IMAGE ?= evalharness-evaluator:0.8.0
 KCTX := --context kind-$(CLUSTER)
 
 cluster-up:         ## create the local kind cluster (no cloud resources)

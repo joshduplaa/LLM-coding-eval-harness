@@ -21,7 +21,7 @@ from .errors import HarnessError
 from .metrics import summarize_samples
 from .models import CLAUDE_EFFORTS, GenerationParams, make_model
 from .pricing import Budget
-from .runner import evaluate, validate_task
+from .runner import evaluate, new_run_id, validate_task
 from .sandbox import DEFAULT_BACKEND, DEFAULT_IMAGE, DEFAULT_RUNTIME, SandboxLimits
 from .store import DEFAULT_DB, ResultsStore
 from .tasks import DEFAULT_TASKS_DIR, load_tasks
@@ -62,6 +62,26 @@ def cmd_validate(args) -> int:
 DEFAULT_MAX_TOKENS = {"ClaudeModel": 8000, "LocalModel": 4096, "MockModel": 1024}
 
 
+CHECKPOINT_SUFFIX = ".partial.jsonl"
+
+
+def read_checkpoint(path: Path) -> list[dict]:
+    """Sample records from a checkpoint. A torn last line (the process died mid-write) is
+    dropped: that sample is simply redone."""
+    records = []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for n, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            if n == len(lines) - 1:
+                break
+            raise HarnessError(f"{path}: line {n + 1} is not valid JSON") from None
+    return records
+
+
 def cmd_run(args) -> int:
     tasks = load_tasks(_tasks_dir(args.tasks_dir), args.task)
     model = make_model(args.model, tasks)
@@ -83,7 +103,26 @@ def cmd_run(args) -> int:
         f"sandbox={_sandbox_label(args.runtime)}{cap}"
     )
 
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resume = None
+    if args.resume:
+        ckpt = Path(args.resume)
+        if not ckpt.name.endswith(CHECKPOINT_SUFFIX):
+            raise HarnessError(f"--resume takes a <run_id>{CHECKPOINT_SUFFIX} checkpoint file")
+        run_id = ckpt.name.removesuffix(CHECKPOINT_SUFFIX)
+        resume = read_checkpoint(ckpt)
+        print(f"resuming {run_id}: {len(resume)} sample(s) already scored will not be redone")
+    else:
+        run_id = new_run_id()
+        ckpt = out_dir / f"{run_id}{CHECKPOINT_SUFFIX}"
+    resumed_keys = {(r["task"]["id"], r["sample_index"]) for r in resume or []}
+
     def show(rec: dict) -> None:
+        if (rec["task"]["id"], rec["sample_index"]) not in resumed_keys:
+            # Checkpoint first: if the process dies, everything paid for so far is kept (D31).
+            with ckpt.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
         r = rec["result"]
         dur = rec["sandbox"]["duration_s"] if rec["sandbox"] else 0.0
         cost = rec["generation"]["cost_usd"]
@@ -103,13 +142,17 @@ def cmd_run(args) -> int:
         on_sample=show,
         runtime=args.runtime,
         budget=Budget(args.max_cost_usd),
+        run_id=run_id,
+        resume=resume,
     )
 
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{run['run_id']}.json"
     path.write_text(json.dumps(run, indent=2), encoding="utf-8")
-    ResultsStore(args.db).save_run(run)
+    ResultsStore(args.db).save_run(run, replace=resume is not None)
+    if run.get("incomplete") is None:
+        ckpt.unlink(missing_ok=True)  # the full record now holds every sample
+    else:
+        print(f"checkpoint kept; continue with: evalharness run ... --resume {ckpt}")
 
     print()
     print_report(
@@ -124,6 +167,11 @@ def cmd_run(args) -> int:
         f"  tokens: {t['input_tokens']} in / {t['output_tokens']} out   "
         f"cost: ${t['cost_usd']:.4f}   generation time: {t['generation_s']:.1f}s"
     )
+    if t.get("truncated"):
+        print(
+            f"  WARNING: {t['truncated']} response(s) hit max_tokens ({max_tokens}) and were cut "
+            "off; they are scored as written, so raise --max-tokens if this is more than a few"
+        )
     print(f"run record: {path}")
     print(f"stored in:  {args.db} (run_id {run['run_id']})")
     return 0
@@ -159,6 +207,21 @@ def print_report(
     for task_id, s in m["by_task"].items():
         print(_row(task_id, s))
     print(_row("OVERALL", m["overall"]))
+    for k, pk in m.get("pass_at_k", {}).items():
+        if pk["estimate"] is None:
+            continue
+        ci = f"[{pk['ci_low']:6.1%}, {pk['ci_high']:6.1%}]" if pk["ci_low"] is not None else "n/a"
+        print(
+            f"  pass@{k} = {pk['estimate']:.1%}  95% CI {ci} over {pk['n_tasks']} tasks "
+            "(unbiased estimator, mean over tasks; interval treats tasks as the units)"
+        )
+    hb = m.get("humaneval_base")
+    if hb and hb["estimate"] is not None:
+        print(
+            f"  HumanEval (original inputs only) pass@1 = {hb['estimate']:.1%}  "
+            f"95% CI [{hb['ci_low']:6.1%}, {hb['ci_high']:6.1%}]: the gap to pass@1 above is "
+            "what EvalPlus's added inputs catch"
+        )
     for label, s in [("overall", m["overall"]), *m["by_task"].items()]:
         if s["warning"]:
             print(f"  WARNING ({label}): {s['warning']}")
@@ -210,6 +273,20 @@ def cmd_results_page(args) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(build_results_page(ResultsStore(args.db)), encoding="utf-8")
+    if args.svg:
+        from .results_page import build_pass_at_1_svg
+
+        svg = Path(args.svg)
+        svg.parent.mkdir(parents=True, exist_ok=True)
+        svg.write_text(build_pass_at_1_svg(ResultsStore(args.db)), encoding="utf-8")
+        print(f"wrote {svg}")
+    if args.markdown:
+        from .results_page import build_results_markdown
+
+        md = Path(args.markdown)
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(build_results_markdown(ResultsStore(args.db)), encoding="utf-8")
+        print(f"wrote {md}")
     print(f"wrote {out}")
     return 0
 
@@ -220,6 +297,58 @@ def cmd_serve(args) -> int:
     from .api import create_app
 
     uvicorn.run(create_app(args.db, _tasks_dir(args.tasks_dir)), host=args.host, port=args.port)
+    return 0
+
+
+def cmd_estimate(args) -> int:
+    """Price a paid run before running it. Uses only the price table and the prompts: no model
+    client is created, no credentials are read, and nothing is sent anywhere."""
+    from . import pricing
+    from .prompts import build_prompt
+
+    for model in args.model:
+        pricing.price_for(model)  # unknown model: fail before printing anything
+    tasks = load_tasks(_tasks_dir(args.tasks_dir), args.task)
+    max_tokens = args.max_tokens or DEFAULT_MAX_TOKENS["ClaudeModel"]
+    per_request_in = [pricing.estimate_input_tokens(build_prompt(t)) for t in tasks]
+    n = len(tasks) * args.samples
+    print(
+        f"{len(tasks)} tasks x {args.samples} samples = {n} requests; "
+        f"~{sum(per_request_in) * args.samples:,} input tokens (over-estimated); "
+        f"max_tokens={max_tokens}; prices as of {pricing.PRICES_AS_OF}"
+    )
+    typical_label = f"if ~{args.assume_output_tokens} out/req"
+    print(f"  {'model':20} {'worst case':>11} {typical_label:>20}")
+    total_worst = 0.0
+
+    def run_cost(model: str, out_tokens: int) -> float:
+        # Priced per request: some prices depend on one request's size (Haiku over 100K).
+        one_pass = sum(
+            pricing.cost_usd(model, {"input_tokens": i, "output_tokens": out_tokens})
+            for i in per_request_in
+        )
+        return one_pass * args.samples
+
+    for model in args.model:
+        worst = run_cost(model, max_tokens)
+        typical = run_cost(model, args.assume_output_tokens)
+        total_worst += worst
+        print(f"  {model:20} ${worst:10.2f} ${typical:19.2f}")
+    print(f"  {'TOTAL':20} ${total_worst:10.2f}")
+    print(
+        "worst case = every response uses all of max_tokens (thinking counts as output); "
+        "--max-cost-usd stops a run before it can pass its cap either way."
+    )
+    return 0
+
+
+def cmd_fetch_humanevalplus(args: argparse.Namespace) -> int:
+    from . import humanevalplus as hep
+
+    out = Path(args.out)
+    dirs = hep.import_humanevalplus(out)
+    print(f"wrote {len(dirs)} HumanEval+ tasks ({hep.RELEASE_VERSION}, sha256 verified) to {out}")
+    print(f"next: evalharness --tasks-dir {out} validate")
     return 0
 
 
@@ -264,7 +393,39 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--temperature", type=float, default=0.0)
     r.add_argument("--out", default="runs", help="directory for run records")
+    r.add_argument(
+        "--resume",
+        metavar="CHECKPOINT",
+        help="continue a stopped run from its runs/<run_id>.partial.jsonl checkpoint",
+    )
     r.set_defaults(fn=cmd_run)
+
+    es = sub.add_parser(
+        "estimate", help="price a paid run from the price table, without calling any API"
+    )
+    es.add_argument(
+        "--model",
+        action="append",
+        required=True,
+        help="claude-haiku-5-5 / claude-sonnet-5-5 / claude-opus-5-5 (repeatable)",
+    )
+    es.add_argument("--task", action="append", help="task id (repeatable; default: all)")
+    es.add_argument("--samples", type=int, default=1, help="samples per task")
+    es.add_argument("--max-tokens", type=int, help="output token limit per sample")
+    es.add_argument(
+        "--assume-output-tokens",
+        type=int,
+        default=2000,
+        help="output tokens per response for the typical-case column (default: 2000)",
+    )
+    es.set_defaults(fn=cmd_estimate)
+
+    fh = sub.add_parser(
+        "fetch-humanevalplus",
+        help="download HumanEval+ (pinned, sha256-checked) and write it as 164 tasks",
+    )
+    fh.add_argument("--out", default="benchmarks/humanevalplus", help="output tasks directory")
+    fh.set_defaults(fn=cmd_fetch_humanevalplus)
 
     sub.add_parser("runs", help="list stored runs").set_defaults(fn=cmd_runs)
 
@@ -279,6 +440,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pg = sub.add_parser("results-page", help="write an HTML page of the latest run per model")
     pg.add_argument("--out", default="results/index.html")
+    pg.add_argument("--markdown", help="also write the table as Markdown to this file")
+    pg.add_argument("--svg", help="also write a pass@1 chart (real runs only) to this SVG file")
     pg.set_defaults(fn=cmd_results_page)
 
     sv = sub.add_parser("serve", help="read-only HTTP API over the results database")

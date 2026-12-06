@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="196" viewBox="0 0 760 196" role="img" aria-labelledby="t d">
+<title id="t">pass@1 per model with 95% intervals</title>
+<desc id="d">local/qwen2.5-coder:1.5b: pass@1 66.5% (95% CI 58.9% to 73.2%), original inputs only 70.1%; local/qwen2.5-coder:7b: pass@1 83.5% (95% CI 77.1% to 88.4%), original inputs only 87.2%</desc>
+<style>
+  .surface { fill: #ffffff; }
+  .text { fill: #191919; font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .muted { fill: #666666; font: 12px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .grid { stroke: #e3e3e3; stroke-width: 1; }
+  .ci { stroke: #257de0; stroke-width: 2; stroke-linecap: round; }
+  .dot { fill: #257de0; stroke: #ffffff; stroke-width: 2; }
+  .ring { fill: #ffffff; stroke: #257de0; stroke-width: 2; }
+  @media (prefers-color-scheme: dark) {
+    .surface { fill: #191919; }
+    .text { fill: #efefef; }
+    .muted { fill: #9c9c9c; }
+    .grid { stroke: #333333; }
+    .ci { stroke: #338ced; }
+    .dot { fill: #338ced; stroke: #191919; }
+    .ring { fill: #191919; stroke: #338ced; }
+  }
+</style>
+<rect class="surface" width="760" height="196" rx="6"/>
+<line class="ci" x1="250" x2="278" y1="24" y2="24"/>
+<circle class="dot" cx="264" cy="24" r="5"/>
+<text class="muted" x="286" y="28">HumanEval+ pass@1, 95% CI over tasks</text>
+<circle class="ring" cx="550" cy="24" r="5"/>
+<text class="muted" x="562" y="28">original HumanEval inputs only</text>
+<line class="grid" x1="250" x2="250" y1="56" y2="156"/>
+<text class="muted" x="250" y="174" text-anchor="middle">0%</text>
+<line class="grid" x1="367.5" x2="367.5" y1="56" y2="156"/>
+<text class="muted" x="367.5" y="174" text-anchor="middle">25%</text>
+<line class="grid" x1="485.0" x2="485.0" y1="56" y2="156"/>
+<text class="muted" x="485.0" y="174" text-anchor="middle">50%</text>
+<line class="grid" x1="602.5" x2="602.5" y1="56" y2="156"/>
+<text class="muted" x="602.5" y="174" text-anchor="middle">75%</text>
+<line class="grid" x1="720.0" x2="720.0" y1="56" y2="156"/>
+<text class="muted" x="720.0" y="174" text-anchor="middle">100%</text>
+<text class="text" x="16" y="85.0">local/qwen2.5-coder:1.5b</text>
+<text class="muted" x="16" y="101.0">HumanEval+ (164 tasks)</text>
+<g><title>local/qwen2.5-coder:1.5b: pass@1 66.5% [58.9%, 73.2%]</title><line class="ci" x1="527.0" x2="594.2" y1="87.0" y2="87.0"/></g>
+<g><title>local/qwen2.5-coder:1.5b: original inputs only 70.1%</title><circle class="ring" cx="579.6" cy="87.0" r="5"/></g>
+<g><title>local/qwen2.5-coder:1.5b: pass@1 66.5% [58.9%, 73.2%]</title><circle class="dot" cx="562.4" cy="87.0" r="6"/></g>
+<text class="text" x="604.2" y="91.0">66.5%</text>
+<text class="text" x="16" y="131.0">local/qwen2.5-coder:7b</text>
+<text class="muted" x="16" y="147.0">HumanEval+ (164 tasks)</text>
+<g><title>local/qwen2.5-coder:7b: pass@1 83.5% [77.1%, 88.4%]</title><line class="ci" x1="612.4" x2="665.6" y1="133.0" y2="133.0"/></g>
+<g><title>local/qwen2.5-coder:7b: original inputs only 87.2%</title><circle class="ring" cx="659.8" cy="133.0" r="5"/></g>
+<g><title>local/qwen2.5-coder:7b: pass@1 83.5% [77.1%, 88.4%]</title><circle class="dot" cx="642.6" cy="133.0" r="6"/></g>
+<text class="text" x="675.6" y="137.0">83.5%</text>
+</svg>

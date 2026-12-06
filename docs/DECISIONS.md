@@ -450,3 +450,87 @@ those create or change cloud resources or repository settings.
 - Every run stores token totals, cost, the cap, and the price-table date. The provider's bill
   is the truth; the provider's console spend limit is the backstop if the harness has a bug.
 - An incomplete run is stored, but every report and the results page flag it as partial.
+
+## V2, Milestone 2: HumanEval+ and reporting
+
+Decisions D27–D30 were made on 2026-12-05 during an unattended session, within the scope Joshua
+approved (HumanEval+, three Claude tiers plus an optional local model, a $60 cap, no cloud).
+
+### D27. How HumanEval+ is imported and scored
+- **Source:** the EvalPlus release file `HumanEvalPlus.jsonl.gz` v0.1.10, downloaded once and
+  checked against a pinned SHA-256 (`humanevalplus.py`). A changed upstream file is refused, not
+  used. HumanEval+ is Apache-2.0 (EvalPlus); HumanEval is MIT (OpenAI).
+- **Same pipeline as the original tasks.** Each problem becomes an ordinary task directory, so it
+  goes through the same sandbox, scorer and `validate` check. The known-wrong solution is the
+  prompt's stub returning `None`; `validate` proves each generated test can fail.
+- **Not committed.** The 164 generated tasks hold ~9 MB of inputs. `make humanevalplus`
+  regenerates them byte for byte (a test checks the content hashes are deterministic), and every
+  run record stores each task's content hash.
+- **Prompt:** the original HumanEval code prompt (signature and docstring with examples) in a
+  versioned "complete" template (`complete-1`), recorded on every sample. The prompt's own imports
+  and helper functions are placed before the model's solution (`prelude.py`), so a solution may
+  call a helper such as `is_palindrome` that the prompt already defined.
+- **Expected outputs** come from the canonical solution, run inside the same sandbox, one input at
+  a time on a deep copy (HumanEval/130 has outputs of a million numbers; holding them all at once
+  exceeded the 256 MB sandbox limit, which `validate` caught).
+- **Comparison follows EvalPlus:** exact equality, except float outputs (absolute tolerance
+  `atol`, at least 1e-6; relative 1e-7). **One deliberate difference:** for `find_zero`, EvalPlus
+  accepts any x with the *signed* `poly(x) <= atol`, so any x where the polynomial is negative
+  passes. Here a root needs `|poly(x)| <= atol`, or must match the canonical root within
+  tolerance (float error keeps `|poly|` above `atol` at the true root for one input with huge
+  coefficients). This can only make HumanEval/32 stricter than the public leaderboard.
+- **Known limits.** Time is limited per task (30 s for the reference and the model's code on all
+  inputs together), not per input as in EvalPlus, so a very slow but correct solution can score
+  `timeout` here and pass there. The model's code runs in the same Python process as the test
+  (as with every task): the sandbox protects the host, but a solution written to game the
+  checker could patch it (the known gap in D6).
+- **Two scores from one run.** The original inputs and EvalPlus's added inputs are separate test
+  functions (`test_base_inputs`, `test_plus_inputs`), and every sample records each one's
+  outcome. pass@1 is the HumanEval+ score (both must pass); "HumanEval (base) pass@1" counts a
+  sample whose base test passed. The gap is what the added inputs catch. A sample killed for
+  time or memory leaves no per-test outcomes, so it counts as a base failure even if its base
+  test had passed: the base score can only be understated, never inflated.
+
+### D28. pass@k with a task-level interval
+- pass@k uses the unbiased estimator of Chen et al. (2021), averaged over tasks. pass@1 is always
+  reported; pass@5 and pass@10 once every task has that many samples.
+- Samples of one task are correlated, so the interval treats **tasks** as the units: the Wilson
+  interval for (mean × T) successes in T trials. Each task's pass@k is in [0, 1], so its variance
+  is at most mean(1 − mean), the Bernoulli case; the interval is therefore conservative with
+  several samples per task and exact in form with one. A mean ± z·SD/√T interval was tried first
+  and rejected: it collapses to [100%, 100%] when every task passes.
+- The existing per-sample Wilson rates stay, with their note that they treat samples as
+  independent.
+
+### D29. Truncated responses are counted, not excused
+- A response that stops at `max_tokens` (Claude `max_tokens`, OpenAI-compatible `length`) is
+  scored as written: excluding it would reward a model for running out of room. Each run counts
+  them (`totals.truncated`) and the CLI warns after the run.
+- Claude keeps its 8,000-token default (adaptive thinking counts against it). At that limit the
+  worst case for all of HumanEval+ is $26.48 on Opus 5.5 per sample per task, which fits the plan
+  in D30. Raise it if a run reports many truncations.
+
+### D30. The paid Claude plan, ready to run
+- `evalharness estimate` prices a run from the price table (verified against Anthropic's list
+  for 2026-11-03) without creating a client or reading credentials.
+- Plan (`scripts/run_claude_humanevalplus.sh`): Haiku 5.5 with 5 samples per task (pass@1 and
+  pass@5), Sonnet 5.5 and Opus 5.5 with 1 each, all at effort `medium`. Worst cases (every
+  response using all 8,000 tokens): $3.31, $13.24 and $26.48, $43.03 in total. Each run's
+  `--max-cost-usd` is set just above its worst case ($4, $14, $27; $45 in total), so no run can
+  stop early for budget and the total stays under the $60 approved. A realistic estimate at
+  ~2,000 output tokens per response is about $11.
+- The script refuses to start without credentials and never stores them; the provider console's
+  spend limit remains the backstop.
+
+### D31. Runs checkpoint every sample and can resume
+- A run record used to be written only at the end, so a crash, a lost terminal or a laptop going
+  to sleep halfway through a paid run lost everything already paid for. Now every scored sample
+  is appended to `runs/<run_id>.partial.jsonl` as it finishes (before it is printed).
+- `evalharness run ... --resume runs/<run_id>.partial.jsonl` keeps the same run id, reuses the
+  samples already scored exactly as they were (never regenerating them), charges their cost to
+  the new `--max-cost-usd` first so the cap still covers the whole run, and generates only the
+  missing ones. It refuses a checkpoint from another model or from a task whose content has
+  changed. A torn last line (the process died mid-write) is dropped and that sample redone.
+- The checkpoint is deleted only when the run completes. A run stopped by its budget keeps it,
+  so it can be continued with a higher cap. The resumed run replaces its incomplete copy in the
+  database in one transaction.

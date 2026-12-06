@@ -60,7 +60,16 @@ counted as a model failure.
 6. **Handoff.** *(Done: README rewritten and checked against the code; docs/DECISION_BRIEF.md.)* An accurate README covering setup, architecture, security limits, and known gaps,
    plus the decision brief.
 
+## V2
+
+1. **Real models.** *(Done: D24–D26, v0.7.0.)* Claude through the API behind a hard spending
+   cap; open models on a local OpenAI-compatible server; a `refused` category.
+2. **HumanEval+ and reporting.** *(Done: D27–D31, v0.8.0.)* Pinned, checksum-verified import of
+   164 problems; pass@k with a task-level interval; HumanEval and HumanEval+ scores from one run;
+   `estimate`; checkpoint and resume; published local results.
+3. **Next.** The paid Claude runs (ready, need credentials); parallel sample execution; the
+   checker in its own process (closes the D6 gap); a harder or repo-level benchmark.
+
 ## Out of scope unless needed
 
-Real model APIs (need approval), multiple languages, parallel execution, authentication,
-and a web UI.
+Multiple languages, authentication, and an interactive web UI (the results page is static).

@@ -2,7 +2,13 @@ import math
 
 import pytest
 
-from evalharness.metrics import summarize, summarize_samples, wilson_interval
+from evalharness.metrics import (
+    pass_at_k,
+    pass_at_k_summary,
+    summarize,
+    summarize_samples,
+    wilson_interval,
+)
 from evalharness.scoring import Category
 
 from .fakes import make_run
@@ -80,3 +86,102 @@ def test_summarize_samples_overall_and_by_task():
     assert m["by_task"]["a"]["pass_rate"] == 1.0
     assert m["by_task"]["b"]["counts"]["timeout"] == 1
     assert "independent" in m["note"]
+
+
+# --- pass@k (D28) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("n", "c", "k"), [(1, 0, 1), (1, 1, 1), (10, 3, 1), (10, 3, 5), (20, 0, 10), (200, 17, 10)]
+)
+def test_pass_at_k_matches_the_combinatorial_definition(n, c, k):
+    assert pass_at_k(n, c, k) == pytest.approx(1 - math.comb(n - c, k) / math.comb(n, k))
+
+
+def test_pass_at_1_is_the_pass_fraction_and_all_pass_is_one():
+    assert pass_at_k(10, 3, 1) == pytest.approx(0.3)
+    assert pass_at_k(5, 5, 3) == 1.0
+    assert pass_at_k(5, 3, 3) == 1.0  # only 2 failures, so any 3 contain a pass
+
+
+@pytest.mark.parametrize(("n", "c", "k"), [(3, 4, 1), (3, 1, 0), (3, 1, 4), (3, -1, 1)])
+def test_pass_at_k_rejects_impossible_inputs(n, c, k):
+    with pytest.raises(ValueError):
+        pass_at_k(n, c, k)
+
+
+def test_pass_at_k_summary_averages_tasks_not_samples():
+    # Task a: 1 of 1 passes. Task b: 1 of 3. Pooled samples would say 2/4 = 50%; per task the
+    # mean is (1 + 1/3) / 2.
+    s = pass_at_k_summary({"a": ["passed"], "b": ["passed", "wrong_answer", "timeout"]}, 1)
+    assert s["estimate"] == pytest.approx(2 / 3)
+    assert s["n_tasks"] == 2 and s["tasks_skipped"] == 0
+    assert 0.0 <= s["ci_low"] < s["estimate"] < s["ci_high"] <= 1.0
+
+
+def test_pass_at_k_summary_excludes_harness_errors_and_skips_short_tasks():
+    s = pass_at_k_summary({"a": ["passed", "harness_error"], "b": ["wrong_answer"] * 3}, 2)
+    assert s["n_tasks"] == 1 and s["tasks_skipped"] == 1
+    assert s["estimate"] == 0.0
+    assert s["ci_low"] == 0.0 and s["ci_high"] > 0.5  # one task says little
+
+
+def test_pass_at_k_interval_does_not_collapse_when_every_task_passes():
+    s = pass_at_k_summary({str(i): ["passed"] for i in range(5)}, 1)
+    assert s["estimate"] == 1.0 and s["ci_high"] == 1.0
+    assert s["ci_low"] < 0.6  # five tasks can't prove a 100% pass rate
+
+
+def test_pass_at_1_with_one_sample_per_task_matches_wilson_over_tasks():
+    by_task = {str(i): ["passed" if i < 7 else "wrong_answer"] for i in range(10)}
+    s = pass_at_k_summary(by_task, 1)
+    assert (s["ci_low"], s["ci_high"]) == pytest.approx(wilson_interval(7, 10))
+
+
+def test_summarize_samples_picks_k_from_the_samples_per_task():
+    def sample(task, cat):
+        return {"task": {"id": task}, "result": {"category": cat}}
+
+    one_each = [sample("a", "passed"), sample("b", "wrong_answer")]
+    assert list(summarize_samples(one_each)["pass_at_k"]) == ["1"]
+    five_each = [sample(t, "passed") for t in "ab" for _ in range(5)]
+    assert list(summarize_samples(five_each)["pass_at_k"]) == ["1", "5"]
+
+
+# --- HumanEval (original inputs only) score --------------------------------------------------
+
+
+def _he(task, cat, base=None):
+    tests = {} if base is None else {"test_base_inputs": base, "test_plus_inputs": "failed"}
+    return {"task": {"id": task}, "result": {"category": cat, "tests": tests}}
+
+
+def test_humaneval_base_counts_a_base_pass_that_failed_plus_inputs():
+    samples = [
+        _he("HumanEval_000", "passed", "passed"),
+        _he("HumanEval_001", "wrong_answer", "passed"),  # caught only by EvalPlus inputs
+        _he("HumanEval_002", "wrong_answer", "failed"),
+        _he("HumanEval_003", "harness_error"),  # excluded, as everywhere
+    ]
+    m = summarize_samples(samples)
+    assert m["pass_at_k"]["1"]["estimate"] == pytest.approx(1 / 3)
+    assert m["humaneval_base"]["estimate"] == pytest.approx(2 / 3)
+    assert m["humaneval_base"]["n_tasks"] == 3
+
+
+def test_a_killed_sample_counts_as_a_base_failure_not_a_missing_one():
+    # Found in review: a timeout leaves no per-test outcomes. Dropping it from the base
+    # denominator inflated the base score (here it would have read 100%).
+    samples = [_he("HumanEval_000", "passed", "passed"), _he("HumanEval_000", "timeout")]
+    m = summarize_samples(samples)
+    assert m["pass_at_k"]["1"]["estimate"] == pytest.approx(0.5)
+    assert m["humaneval_base"]["estimate"] == pytest.approx(0.5)
+    all_timeouts = [_he("HumanEval_000", "passed", "passed"), _he("HumanEval_001", "timeout")]
+    assert summarize_samples(all_timeouts)["humaneval_base"]["n_tasks"] == 2
+
+
+def test_humaneval_base_is_absent_for_other_benchmarks():
+    samples = [{"task": {"id": "rle_encode"}, "result": {"category": "passed", "tests": {}}}]
+    assert summarize_samples(samples)["humaneval_base"] is None
+    old_records = [{"task": {"id": "rle_encode"}, "result": {"category": "passed"}}]
+    assert summarize_samples(old_records)["humaneval_base"] is None

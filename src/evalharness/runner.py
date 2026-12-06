@@ -17,10 +17,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
-from .errors import TaskValidationError
+from .errors import HarnessError, TaskValidationError
 from .models import Completion, GenerationParams, Model, ModelSetupError
 from .pricing import Budget, BudgetExceeded
-from .prompts import PROMPT_TEMPLATE_VERSION, build_prompt, extract_code
+from .prompts import PROMPT_TEMPLATE_VERSION, build_prompt, extract_code, prompt_template_id
 from .sandbox import (
     DEFAULT_IMAGE,
     DEFAULT_RUNTIME,
@@ -68,7 +68,55 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
+# Claude reports "max_tokens"; OpenAI-compatible servers (Ollama) report "length".
+TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})
+
+
+def new_run_id() -> str:
+    return f"{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+
+
+def _index_resumed(records: list[dict], tasks: list[Task], model_id: str) -> dict:
+    hashes = {t.id: t.content_hash for t in tasks}
+    done: dict[tuple[str, int], dict] = {}
+    for rec in records:
+        tid = rec["task"]["id"]
+        if rec.get("model_id") != model_id:
+            raise HarnessError(
+                f"cannot resume: checkpoint is for {rec.get('model_id')!r}, not {model_id!r}"
+            )
+        if tid in hashes and rec["task"]["content_hash"] != hashes[tid]:
+            raise HarnessError(f"cannot resume: task {tid!r} changed since it was scored")
+        done[(tid, rec["sample_index"])] = rec
+    return done
+
+
+def _count(totals: dict, generation: dict) -> None:
+    usage = generation.get("usage") or {}
+    for k in ("input_tokens", "output_tokens"):
+        totals[k] += usage.get(k) or 0
+    totals["cost_usd"] += generation.get("cost_usd") or 0.0
+    if generation.get("stop_reason") in TRUNCATED_STOP_REASONS:
+        totals["truncated"] += 1
+
+
+def per_test_outcomes(sandbox_summary: dict | None) -> dict[str, str]:
+    """Each test function's outcome ("passed", "failed", ...), keyed by function name. A failure
+    in setup or teardown wins over a passed call."""
+    out: dict[str, str] = {}
+    for r in ((sandbox_summary or {}).get("report") or {}).get("results") or []:
+        name = str(r.get("nodeid", "")).rsplit("::", 1)[-1]
+        outcome = r.get("outcome")
+        if name and outcome and (out.get(name) in (None, "passed")):
+            out[name] = outcome
+    return out
+
+
 def task_files(task: Task, solution_code: str) -> dict[str, str]:
+    """The files one sandbox run gets. A task's prelude (a benchmark prompt's imports and helper
+    functions) goes before the solution, so the solution's own definitions win."""
+    if task.prelude:
+        solution_code = f"{task.prelude.rstrip()}\n\n\n# --- model solution ---\n{solution_code}"
     return {"solution.py": solution_code, **task.test_files}
 
 
@@ -161,12 +209,19 @@ def evaluate(
     on_sample=None,
     runtime: str = DEFAULT_RUNTIME,
     budget: Budget | None = None,
+    run_id: str | None = None,
+    resume: list[dict] | None = None,
 ) -> dict:
     """Run a full evaluation and return the run document (a JSON-serializable dict).
 
     Paid models need a `budget`. Each call first reserves its worst-case cost; if the cap would
     be exceeded, the run stops there and is marked `incomplete` (as it is when the model setup
     fails part-way). An incomplete run is stored, but its rates must not be reported as final.
+
+    `resume` takes sample records already scored under this `run_id` (from its checkpoint file,
+    D31). They are kept as they are, not regenerated; their cost is charged to the budget
+    first, so the cap still covers the whole run. A record whose task content changed since is
+    refused: it would mix two versions of a task in one result.
     """
     limits = limits or SandboxLimits()
     budget = budget or Budget(None)
@@ -174,7 +229,7 @@ def evaluate(
         raise BudgetExceeded("paid model calls need a spending cap (--max-cost-usd)")
     backend = os.environ.get("EVALHARNESS_SANDBOX_BACKEND", "docker")
     run = {
-        "run_id": f"{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}",
+        "run_id": run_id or new_run_id(),
         "started_at": _now(),
         "is_mock": model.is_mock,
         "notice": "MOCK MODEL — synthetic output, NOT a real model result"
@@ -196,7 +251,16 @@ def evaluate(
         "validations": [],
         "samples": [],
     }
-    totals = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "generation_s": 0.0}
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_usd": 0.0,
+        "generation_s": 0.0,
+        "truncated": 0,  # responses cut off by max_tokens (D29)
+    }
+    done = _index_resumed(resume or [], tasks, model.model_id)
+    if done:
+        run["resumed_samples"] = len(done)
     try:
         for task in tasks:
             val = validate_task(task, limits, image, runtime)
@@ -208,6 +272,15 @@ def evaluate(
             prompt = build_prompt(task)
             lim = task_limits(task, limits)
             for i in range(samples):
+                prior = done.get((task.id, i))
+                if prior is not None:
+                    _count(totals, prior["generation"])
+                    totals["generation_s"] += prior.get("generation_latency_s") or 0.0
+                    budget.settle(0.0, prior["generation"].get("cost_usd") or 0.0)
+                    run["samples"].append(prior)
+                    if on_sample:
+                        on_sample(prior)
+                    continue
                 reserved = 0.0
                 if model.paid:
                     reserved = model.worst_case_usd(prompt, params)
@@ -227,6 +300,8 @@ def evaluate(
                     totals[k] += completion.usage.get(k) or 0
                 totals["cost_usd"] += completion.cost_usd
                 totals["generation_s"] += completion.latency_s
+                if completion.stop_reason in TRUNCATED_STOP_REASONS:
+                    totals["truncated"] += 1
 
                 verdict = _model_verdict(completion)
                 code = ""
@@ -246,11 +321,12 @@ def evaluate(
                     "model_id": completion.model_id,
                     "is_mock": completion.is_mock,
                     "prompt": prompt,
+                    "prompt_template": prompt_template_id(task),
                     "completion": completion.text,
                     "generated_code": code,
                     "generation_latency_s": round(completion.latency_s, 4),
                     "generation": completion.accounting(),
-                    "result": verdict.to_dict(),
+                    "result": {**verdict.to_dict(), "tests": per_test_outcomes(sandbox_summary)},
                     "sandbox": sandbox_summary,
                     "finished_at": _now(),
                 }

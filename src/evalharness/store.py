@@ -88,10 +88,14 @@ class ResultsStore:
         finally:
             db.close()
 
-    def save_run(self, run: dict) -> None:
+    def save_run(self, run: dict, replace: bool = False) -> None:
+        """Store a run. A run id that already exists is refused unless `replace` is set (a
+        resumed run replaces its earlier, incomplete self in one transaction)."""
         doc = {k: v for k, v in run.items() if k != "samples"}
         try:
             with self._connect() as db:
+                if replace:  # samples go too: ON DELETE CASCADE
+                    db.execute("DELETE FROM runs WHERE run_id = ?", (run["run_id"],))
                 db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
@@ -197,9 +201,17 @@ class ResultsStore:
         """The minimum `metrics.summarize_samples` needs, without loading full records."""
         with self._connect() as db:
             rows = db.execute(
-                "SELECT task_id, category FROM samples WHERE run_id = ?", (run_id,)
+                "SELECT task_id, category, json_extract(record, '$.result.tests') AS tests "
+                "FROM samples WHERE run_id = ?",
+                (run_id,),
             ).fetchall()
-        return [{"task": {"id": r["task_id"]}, "result": {"category": r["category"]}} for r in rows]
+        return [
+            {
+                "task": {"id": r["task_id"]},
+                "result": {"category": r["category"], "tests": json.loads(r["tests"] or "{}")},
+            }
+            for r in rows
+        ]
 
 
 def _bools(row: dict) -> dict:

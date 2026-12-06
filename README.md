@@ -1,18 +1,82 @@
 # LLM-coding-eval-harness
 
-A harness for evaluating code written by language models. It sends a coding task to a model,
-runs the code it returns against the task's hidden tests **inside a locked-down, disposable
-sandbox**, and records a reproducible, categorized result: passed, wrong answer, runtime error,
-syntax error, timeout, resource limit, sandbox violation, refused, or harness error. Pass rates are always
-reported with their sample size and a 95% interval.
+[![CI](https://github.com/joshduplaa/LLM-coding-eval-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/joshduplaa/LLM-coding-eval-harness/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![version](https://img.shields.io/badge/version-0.8.0-informational)
 
-> **Status: V2 Milestone 1 (real models) is done (v0.7.0).** The harness can
-> now call Claude through the API (with a hard spending cap) and open models on a local server.
-> Results from the mock model are synthetic and labeled `MOCK` everywhere; they are **not** a
-> measurement of any real model. See [docs/DECISION_BRIEF.md](docs/DECISION_BRIEF.md) for
-> the open decisions.
+**An evaluation harness for code written by language models, built to give numbers you can
+trust.** It sends a coding task to a model, runs the returned code against hidden tests **inside
+a locked-down, disposable sandbox**, and records a reproducible, categorized result for every
+sample. Pass rates always come with their sample size and a 95% interval.
 
-**Contents:** [Quick start](#quick-start) · [How it works](#how-it-works) ·
+It runs [HumanEval+](https://github.com/evalplus/evalplus) (164 problems with ~80× more test
+inputs than the original HumanEval) against Claude through the API, behind a hard spending cap, and
+against open models on a local GPU.
+
+## Results
+
+Real runs on all 164 HumanEval+ problems, one greedy sample each (temperature 0), with open
+models served by Ollama on a local RTX 3060 (Q4_K_M GGUF builds; digests in the records).
+Claude results will be added here once the [paid runs](#paid-claude-runs) are made.
+
+- **Scale matters, and the intervals separate it:** the 7B model solves 83.5% [77.1, 88.4],
+  the 1.5B model 66.5% [58.9, 73.2].
+- **EvalPlus's extra inputs matter:** on the original HumanEval inputs alone, the same answers
+  score 87.2% and 70.1%. Six 7B solutions passed every original test and were still wrong.
+- **Reproducible:** a second greedy run of the 7B model gave the same pass/fail verdict on all
+  164 problems (GPU inference changed the code itself on 16).
+- **Every failure is the model's:** no harness errors in either run. All 27 problems the 7B model
+  fails were checked by hand: off-by-ones, wrong formulas, missed edge cases.
+
+![pass@1 per model with 95% intervals](docs/results/pass_at_1.svg)
+
+<!-- RESULTS:START -->
+| model | data | benchmark | pass@1 | 95% CI (tasks) | HumanEval (base) pass@1 | passed/scored | wrong answer | runtime error | syntax error | timeout | other | cost | run |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `local/qwen2.5-coder:1.5b` | real | HumanEval+ (164 tasks) | **66.5%** | 58.9% – 73.2% | 70.1% | 109/164 | 50 | 4 | 0 | 0 | 1 | — | `20261205T235424Z-0bb5d803` |
+| `local/qwen2.5-coder:7b` | real | HumanEval+ (164 tasks) | **83.5%** | 77.1% – 88.4% | 87.2% | 137/164 | 23 | 3 | 0 | 1 | 0 | — | `20261205T234227Z-0a882dc6` |
+<!-- RESULTS:END -->
+
+## Why this harness
+
+Running model-written code and counting passes is easy to get subtly wrong. This project is
+built around the ways it goes wrong:
+
+| Failure mode in a naive harness | What this one does |
+|---|---|
+| Model code runs on your machine | One fresh, locked-down container per sample: no network, read-only root, non-root user, memory/CPU/PID/file limits, seccomp; optional gVisor. 29 adversarial tests (escapes, fork bombs, output floods, result forgery). |
+| Infra failures counted as model failures | Nine ordered result categories. A `harness_error` (daemon down, tampered result) is excluded from the pass rate and reported separately. |
+| Broken tests silently inflate or deflate scores | Every task is validated on every run: the reference must pass and a known-wrong solution must fail, or the run refuses to score it. |
+| A single number with no uncertainty | pass@k with the unbiased estimator and a task-level 95% interval; per-sample Wilson intervals; `n` always shown. |
+| "We changed the prompt" breaks comparability | Every sample stores the prompt, template version, task content hash, model parameters, served model id, and harness version. |
+| A runaway bill | Paid models refuse to run without `--max-cost-usd`; the worst case is reserved before every request, so a run can't pass its cap. `evalharness estimate` prices a run without calling any API. |
+| A crash halfway through a paid run | Every scored sample is checkpointed as it finishes; `run --resume` continues the same run without regenerating (or paying for) anything already scored. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    T["Tasks<br/>5 originals + HumanEval+ (164)<br/>pinned, sha256-checked"] --> V{"validate<br/>reference passes,<br/>wrong one fails"}
+    V --> R[runner]
+    M["Model adapters<br/>Claude API (capped) · local OpenAI-compatible · mock"] <--> R
+    R -->|"code + nonce over stdin"| S["Sandbox: one container per sample<br/>Docker/gVisor, or one pod on Kubernetes"]
+    S -->|"one nonce-tagged JSON result"| C["scoring.py<br/>9 ordered categories"]
+    C --> D[("run record JSON<br/>+ SQLite")]
+    D --> Q["metrics: pass@k, Wilson CIs"]
+    Q --> O["CLI report · HTML/Markdown results<br/>FastAPI · Prometheus/Grafana"]
+```
+
+The full picture, including the trust boundary inside the sandbox, is under
+[How it works](#how-it-works). Every design choice is recorded with its reasoning in
+[docs/DECISIONS.md](docs/DECISIONS.md) (D1–D31).
+
+> **Status:** v0.8.0. V1 (sandbox, scoring, statistics, API, CI, Kubernetes, Terraform draft)
+> and V2 Milestones 1–2 (real models, HumanEval+, pass@k) are done. The paid Claude runs are
+> wired up and priced but not yet run: see [Paid Claude runs](#paid-claude-runs). Mock results
+> are synthetic and labeled `MOCK` everywhere.
+
+**Contents:** [Quick start](#quick-start) · [HumanEval+](#humaneval) ·
+[Paid Claude runs](#paid-claude-runs) · [How it works](#how-it-works) ·
 [Security model and limits](#security-model-and-limits) · [Known gaps](#known-gaps) ·
 [Kubernetes and dashboard](#local-kubernetes-and-dashboard) · [Azure draft](#azure-draft-never-applied) ·
 [CI](#ci) · [Configuration](#configuration) · [Docs](#docs)
@@ -57,6 +121,7 @@ uv run evalharness run --model local/qwen2.5-coder:7b --samples 5
 
 # Claude through the API (paid). Credentials come from ANTHROPIC_API_KEY or `ant auth login`;
 # the harness never reads or stores them. A spending cap is required:
+uv run evalharness estimate --model claude-haiku-5-5 --samples 5    # price it first, no API call
 uv run evalharness run --model claude-haiku-5-5 --samples 5 --max-cost-usd 1.00 --effort medium
 
 uv run evalharness results-page   # results/index.html: latest run per model, with intervals
@@ -79,6 +144,47 @@ If `docker info` fails because your active Docker context isn't running (for exa
 Desktop is stopped), run `docker context use default` or set `DOCKER_CONTEXT` for one command.
 On a machine with little memory, cap a full run:
 `systemd-run --user --scope -p MemoryMax=8G make ci`.
+
+## HumanEval+
+
+```bash
+make humanevalplus            # download EvalPlus v0.1.10, verify its SHA-256, write 164 tasks
+make validate-humanevalplus   # all 164 in the sandbox: canonical passes, a stub fails
+uv run evalharness --tasks-dir benchmarks/humanevalplus run --model local/qwen2.5-coder:7b
+scripts/publish_results.sh runs/<run_id>.json   # copy into docs/results/, rebuild page + table
+```
+
+Each problem becomes an ordinary task, so it goes through the same sandbox, validation and
+scoring as the original five. The model sees the original HumanEval prompt (signature and
+docstring); its code is compared with the canonical solution on every base and EvalPlus input,
+inside the sandbox, with EvalPlus's float tolerances. The generated tasks are git-ignored and
+rebuilt byte for byte. Details and the one deliberate difference from EvalPlus (a stricter
+`find_zero` check) are in [D27](docs/DECISIONS.md#d27-how-humaneval-is-imported-and-scored).
+
+## Paid Claude runs
+
+Wired up and priced, **not yet run** (they need an Anthropic account and cost money):
+
+```bash
+uv run evalharness --tasks-dir benchmarks/humanevalplus estimate \
+    --model claude-haiku-5-5 --model claude-sonnet-5-5 --model claude-opus-5-5   # no API call
+ant auth login                          # or: export ANTHROPIC_API_KEY=...  (never commit it)
+scripts/run_claude_humanevalplus.sh     # shows the estimate, asks, then runs all three
+```
+
+| model | samples per task | worst case (every response hits `max_tokens`) | cap | at ~2,000 output tokens |
+|---|---:|---:|---:|---:|
+| `claude-haiku-5-5` | 5 | $3.31 | $4 | $0.85 |
+| `claude-sonnet-5-5` | 1 | $13.24 | $14 | $3.40 |
+| `claude-opus-5-5` | 1 | $26.48 | $27 | $6.80 |
+| **total** | | **$43.03** | **$45** | **$11.05** |
+
+If a run is interrupted (crash, closed terminal, laptop asleep), continue it with
+`uv run evalharness --tasks-dir benchmarks/humanevalplus run --model <model> --samples <n> --effort medium --max-cost-usd <cap> --resume runs/<run_id>.partial.jsonl`:
+samples already scored are kept and their cost counts toward the cap ([D31](docs/DECISIONS.md#d31-runs-checkpoint-every-sample-and-can-resume)).
+
+Each cap sits above its run's worst case, so no run can stop early for budget, and the total
+stays under the $60 approved in the [decision brief](docs/DECISION_BRIEF.md) ([D30](docs/DECISIONS.md#d30-the-paid-claude-plan-ready-to-run)).
 
 ## How it works
 
@@ -176,11 +282,13 @@ These are known and written down. None of them is hidden by a test.
   connection is recorded as `timeout`, not `sandbox_violation`.
 - **The evaluator is trusted** (D20). RBAC confines it to sandbox pods, but a compromised evaluator
   could forge results or send data out.
-- **Correlated samples** (D15): the overall interval treats samples as independent, so it's too
-  narrow when there are many samples per task. A clustered or bootstrap interval should land before
-  a real result is published.
-- **No public benchmark yet.** Only the five original tasks exist; repo-level tasks come in V2
-  Milestone 3.
+- **Correlated samples** (D15, D28): the per-sample Wilson interval treats samples as
+  independent, so it's too narrow with many samples per task. Use the pass@k interval, which
+  treats tasks as the units; the results table leads with it.
+- **HumanEval+ timing** (D27): the time limit is per task (30 s for all inputs), not per input as
+  in EvalPlus, so a correct but very slow solution can score `timeout` here and pass there.
+- **One public benchmark.** HumanEval+ (function-level Python); repo-level tasks come later
+  (V2 Milestone 3).
 - **Serial execution.** Samples run one at a time, about 1 s each on Docker and about 3 s on kind.
 - **Azure is untested against a real subscription** (D22): the RuntimeClass name, SQLite on a
   shared disk, and cost estimates all need checking before any `apply`.
@@ -242,7 +350,7 @@ All optional. See `.env.example`.
 | `ANTHROPIC_API_KEY` | unset | read by the Anthropic SDK only; never logged or stored |
 | `EVALHARNESS_SANDBOX_NAMESPACE`, `_PULL_POLICY`, `_RUNTIME_CLASS`, `_NODE_POOL` | kind defaults | Kubernetes backend; the AKS overlay sets them |
 
-Versions: the package, service, and evaluator images share one version (0.7.0). The sandbox
+Versions: the package, service, and evaluator images share one version (0.8.0). The sandbox
 image is versioned separately (0.2.0), because changing it can change results (D19).
 
 ## Docs

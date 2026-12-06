@@ -59,3 +59,52 @@ def test_empty_store_and_cli_and_api(tmp_path, capsys):
     assert out.read_text().startswith("<!doctype html>")
     r = TestClient(create_app(db)).get("/results")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+
+
+def test_page_names_the_benchmark_and_shows_pass_at_1(tmp_path):
+    store = ResultsStore(tmp_path / "r.sqlite")
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["wrong_answer"]}
+    store.save_run(_real(make_run("h1", cats)))
+    page = build_results_page(store)
+    assert "HumanEval+ (2 tasks)" in page
+    assert "<strong>50.0%</strong>" in page  # pass@1: one of two tasks
+    assert "95% CI (tasks)" in page
+
+
+def test_benchmark_label_for_the_original_tasks():
+    from evalharness.results_page import benchmark_label
+
+    assert benchmark_label(["rle_encode", "merge_intervals"]) == "sample tasks (2)"
+    assert benchmark_label(["HumanEval_000"]) == "HumanEval+ (1 tasks)"
+
+
+def test_svg_chart_shows_real_runs_only_and_describes_itself(tmp_path):
+    from evalharness.results_page import build_pass_at_1_svg
+
+    store = ResultsStore(tmp_path / "r.sqlite")
+    store.save_run(make_run("m1", {"rle_encode": ["passed"]}))  # mock: must not be charted
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["wrong_answer"]}
+    store.save_run(_real(make_run("h1", cats)))
+    svg = build_pass_at_1_svg(store)
+    assert svg.startswith("<svg") and svg.rstrip().endswith("</svg>")
+    assert "anthropic/claude-haiku-5-5: pass@1 50.0%" in svg  # in <desc>, for screen readers
+    assert "mock" not in svg.lower()
+    assert "prefers-color-scheme: dark" in svg
+    assert "No real runs published yet." in build_pass_at_1_svg(ResultsStore(tmp_path / "e.db"))
+
+
+def test_markdown_table_has_pass_at_1_failure_breakdown_and_labels(tmp_path):
+    from evalharness.results_page import build_results_markdown
+
+    store = ResultsStore(tmp_path / "r.sqlite")
+    store.save_run(make_run("m1", {"rle_encode": ["passed", "timeout"]}))
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["syntax_error"]}
+    store.save_run(_real(make_run("h1", cats)))
+    md = build_results_markdown(store)
+    lines = md.strip().splitlines()
+    assert lines[0].startswith("| model | data | benchmark | pass@1")
+    assert len(lines) == 4  # header, separator, one row per model
+    real = next(line for line in lines if "claude-haiku-5-5" in line)
+    assert "| real | HumanEval+ (2 tasks) | **50.0%** |" in real
+    assert "| 1/2 | 0 | 0 | 1 | 0 | 0 |" in real  # one syntax error
+    assert "| MOCK |" in next(line for line in lines if "`m1`" in line)
