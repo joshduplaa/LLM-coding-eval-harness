@@ -223,3 +223,103 @@ def build_results_markdown(store: ResultsStore) -> str:
         "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"
     )
     return head + "\n" + "\n".join(rows) + "\n"
+
+
+_SVG_CSS = """
+  .surface { fill: #ffffff; }
+  .text { fill: #191919; font: 13px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .muted { fill: #666666; font: 12px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .grid { stroke: #e3e3e3; stroke-width: 1; }
+  .ci { stroke: #257de0; stroke-width: 2; stroke-linecap: round; }
+  .dot { fill: #257de0; stroke: #ffffff; stroke-width: 2; }
+  .ring { fill: #ffffff; stroke: #257de0; stroke-width: 2; }
+  @media (prefers-color-scheme: dark) {
+    .surface { fill: #191919; }
+    .text { fill: #efefef; }
+    .muted { fill: #9c9c9c; }
+    .grid { stroke: #333333; }
+    .ci { stroke: #338ced; }
+    .dot { fill: #338ced; stroke: #191919; }
+    .ring { fill: #191919; stroke: #338ced; }
+  }
+"""
+
+
+def build_pass_at_1_svg(store: ResultsStore) -> str:
+    """A dot-and-interval chart of pass@1 per model (latest real run per model), with the
+    HumanEval base-input score as a hollow ring. Static SVG for the README; light and dark."""
+    rows = []
+    for r in store.latest_runs_by_model():
+        doc = store.get_run(r["run_id"])
+        if doc is None or doc.get("is_mock"):
+            continue  # a chart is too easy to screenshot without its MOCK label
+        m = summarize_samples(store.sample_results(r["run_id"]))
+        pk = m["pass_at_k"]["1"]
+        if pk["estimate"] is None:
+            continue
+        base = (m.get("humaneval_base") or {}).get("estimate")
+        rows.append((doc["model"]["id"], benchmark_label(list(m["by_task"])), pk, base))
+    rows.sort(key=lambda row: row[0])  # alphabetical: the chart doesn't rank
+    left, top, row_h = 250, 64, 46
+    width, plot_w = 760, 760 - 250 - 40
+    height = top + row_h * max(len(rows), 1) + 40
+
+    def x(v: float) -> float:
+        return round(left + v * plot_w, 1)
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="t d">',
+        '<title id="t">pass@1 per model with 95% intervals</title>',
+        '<desc id="d">'
+        + escape(
+            "; ".join(
+                f"{mid}: pass@1 {pk['estimate']:.1%} (95% CI {pk['ci_low']:.1%} to "
+                f"{pk['ci_high']:.1%})" + (f", original inputs only {b:.1%}" if b else "")
+                for mid, _, pk, b in rows
+            )
+            or "No real runs published yet."
+        )
+        + "</desc>",
+        f"<style>{_SVG_CSS}</style>",
+        f'<rect class="surface" width="{width}" height="{height}" rx="6"/>',
+        # Legend: filled dot = HumanEval+ pass@1 with its interval; ring = original inputs.
+        f'<line class="ci" x1="{left}" x2="{left + 28}" y1="24" y2="24"/>',
+        f'<circle class="dot" cx="{left + 14}" cy="24" r="5"/>',
+        f'<text class="muted" x="{left + 36}" y="28">HumanEval+ pass@1, 95% CI over tasks</text>',
+        f'<circle class="ring" cx="{left + 300}" cy="24" r="5"/>',
+        f'<text class="muted" x="{left + 312}" y="28">original HumanEval inputs only</text>',
+    ]
+    axis_y = top + row_h * max(len(rows), 1)
+    for tick in (0, 0.25, 0.5, 0.75, 1.0):
+        out.append(
+            f'<line class="grid" x1="{x(tick)}" x2="{x(tick)}" y1="{top - 8}" y2="{axis_y}"/>'
+        )
+        out.append(
+            f'<text class="muted" x="{x(tick)}" y="{axis_y + 18}" text-anchor="middle">'
+            f"{tick:.0%}</text>"
+        )
+    for i, (mid, bench, pk, base) in enumerate(rows):
+        cy = top + row_h * i + row_h / 2
+        out.append(f'<text class="text" x="16" y="{cy - 2}">{escape(mid)}</text>')
+        out.append(f'<text class="muted" x="16" y="{cy + 14}">{escape(bench)}</text>')
+        tip = f"{mid}: pass@1 {pk['estimate']:.1%} [{pk['ci_low']:.1%}, {pk['ci_high']:.1%}]"
+        out.append(
+            f'<g><title>{escape(tip)}</title><line class="ci" x1="{x(pk["ci_low"])}" '
+            f'x2="{x(pk["ci_high"])}" y1="{cy}" y2="{cy}"/></g>'
+        )
+        if base is not None:
+            out.append(
+                f"<g><title>{escape(f'{mid}: original inputs only {base:.1%}')}</title>"
+                f'<circle class="ring" cx="{x(base)}" cy="{cy}" r="5"/></g>'
+            )
+        out.append(
+            f"<g><title>{escape(tip)}</title>"
+            f'<circle class="dot" cx="{x(pk["estimate"])}" cy="{cy}" r="6"/></g>'
+        )
+        out.append(
+            f'<text class="text" x="{x(pk["ci_high"]) + 10}" y="{cy + 4}">'
+            f"{pk['estimate']:.1%}</text>"
+        )
+    out.append("</svg>")
+    return "\n".join(out) + "\n"

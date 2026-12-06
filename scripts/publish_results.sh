@@ -20,7 +20,8 @@ records=("$DEST"/runs/*.json)
 if ((${#records[@]})); then
   uv run evalharness --db "$db" import "${records[@]}" >/dev/null
 fi
-uv run evalharness --db "$db" results-page --out "$DEST/index.html" --markdown "$DEST/RESULTS.md"
+uv run evalharness --db "$db" results-page --out "$DEST/index.html" --markdown "$DEST/RESULTS.md" \
+  --svg "$DEST/pass_at_1.svg"
 echo "rebuilt $DEST/index.html and $DEST/RESULTS.md from ${#records[@]} published run(s)"
 
 # Put the same table into the README between its RESULTS markers, so the two can't drift apart.

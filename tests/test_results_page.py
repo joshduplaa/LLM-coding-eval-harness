@@ -78,6 +78,21 @@ def test_benchmark_label_for_the_original_tasks():
     assert benchmark_label(["HumanEval_000"]) == "HumanEval+ (1 tasks)"
 
 
+def test_svg_chart_shows_real_runs_only_and_describes_itself(tmp_path):
+    from evalharness.results_page import build_pass_at_1_svg
+
+    store = ResultsStore(tmp_path / "r.sqlite")
+    store.save_run(make_run("m1", {"rle_encode": ["passed"]}))  # mock: must not be charted
+    cats = {"HumanEval_000": ["passed"], "HumanEval_001": ["wrong_answer"]}
+    store.save_run(_real(make_run("h1", cats)))
+    svg = build_pass_at_1_svg(store)
+    assert svg.startswith("<svg") and svg.rstrip().endswith("</svg>")
+    assert "anthropic/claude-haiku-5-5: pass@1 50.0%" in svg  # in <desc>, for screen readers
+    assert "mock" not in svg.lower()
+    assert "prefers-color-scheme: dark" in svg
+    assert "No real runs published yet." in build_pass_at_1_svg(ResultsStore(tmp_path / "e.db"))
+
+
 def test_markdown_table_has_pass_at_1_failure_breakdown_and_labels(tmp_path):
     from evalharness.results_page import build_results_markdown
 

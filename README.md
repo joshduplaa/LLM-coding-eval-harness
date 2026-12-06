@@ -28,6 +28,8 @@ Claude results will be added here once the [paid runs](#paid-claude-runs) are ma
 - **Every failure is the model's:** no harness errors in either run. All 27 problems the 7B model
   fails were checked by hand: off-by-ones, wrong formulas, missed edge cases.
 
+![pass@1 per model with 95% intervals](docs/results/pass_at_1.svg)
+
 <!-- RESULTS:START -->
 | model | data | benchmark | pass@1 | 95% CI (tasks) | HumanEval (base) pass@1 | passed/scored | wrong answer | runtime error | syntax error | timeout | other | cost | run |
 |---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
