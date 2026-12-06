@@ -15,7 +15,24 @@ against open models on a local GPU.
 
 ## Results
 
+Real runs on all 164 HumanEval+ problems, one greedy sample each (temperature 0), with open
+models served by Ollama on a local RTX 3060 (Q4_K_M GGUF builds; digests in the records).
+Claude results will be added here once the [paid runs](#paid-claude-runs) are made.
+
+- **Scale matters, and the intervals separate it:** the 7B model solves 83.5% [77.1, 88.4],
+  the 1.5B model 66.5% [58.9, 73.2].
+- **EvalPlus's extra inputs matter:** on the original HumanEval inputs alone, the same answers
+  score 87.2% and 70.1%. Six 7B solutions passed every original test and were still wrong.
+- **Reproducible:** a second greedy run of the 7B model gave the same pass/fail verdict on all
+  164 problems (GPU inference changed the code itself on 16).
+- **Every failure is the model's:** no harness errors in either run. All 27 problems the 7B model
+  fails were checked by hand: off-by-ones, wrong formulas, missed edge cases.
+
 <!-- RESULTS:START -->
+| model | data | benchmark | pass@1 | 95% CI (tasks) | HumanEval (base) pass@1 | passed/scored | wrong answer | runtime error | syntax error | timeout | other | cost | run |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `local/qwen2.5-coder:1.5b` | real | HumanEval+ (164 tasks) | **66.5%** | 58.9% – 73.2% | 70.1% | 109/164 | 50 | 4 | 0 | 0 | 1 | — | `20261205T235424Z-0bb5d803` |
+| `local/qwen2.5-coder:7b` | real | HumanEval+ (164 tasks) | **83.5%** | 77.1% – 88.4% | 87.2% | 137/164 | 23 | 3 | 0 | 1 | 0 | — | `20261205T234227Z-0a882dc6` |
 <!-- RESULTS:END -->
 
 ## Why this harness
